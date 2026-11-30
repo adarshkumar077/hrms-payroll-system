@@ -46,3 +46,6 @@ backups/
 
 # HTTPS certificates and the private CA key (deploy/ip-https/make-certs.sh)
 deploy/certs/
+
+# Flutter feature data layers are source code, not data dumps
+!apps/flutter/lib/**/data/
