@@ -5,6 +5,7 @@ import {
   HttpStatus,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -16,13 +17,18 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import { MailService, isDeliverableEmail, maskEmail } from '../../mail/mail.service';
 import { otpEmail } from '../../mail/otp-email.template';
+import { SmsService } from '../../sms/sms.service';
 import { maskMobile, normalizeIndianMobile } from './mobile.util';
 
-/** Who receives a login OTP: the eligible account and the employee's registered email. */
-export type OtpRecipient = { userId: string; email: string; name: string | null };
+/** Who receives a login OTP: the eligible account, its mobile and the employee's registered email. */
+export type OtpRecipient = { userId: string; mobile: string; email: string; name: string | null };
+
+/** How OTPs are delivered: SMS when the SMS gateway is configured, otherwise email. */
+export type OtpChannel = 'sms' | 'email';
 
 /** Policy (fixed by the security requirements, not configurable downwards by env). */
 export const OTP_LENGTH = 6;
+/** Default validity; OTP_TTL_MINUTES (2–10) overrides it to match the SMS template's wording. */
 export const OTP_TTL_SECONDS = 300;
 export const OTP_RESEND_COOLDOWN_SECONDS = 30;
 export const OTP_MAX_VERIFY_ATTEMPTS = 5;
@@ -32,6 +38,8 @@ export const OTP_MAX_PER_IP_PER_HOUR = RATE_LIMITS.otpRequestPerIpPerHour;
 
 export const OTP_SENT_MESSAGE =
   'If this mobile number is registered for employee login, an OTP has been sent to the email address registered with HR.';
+export const OTP_SENT_SMS_MESSAGE =
+  'If this mobile number is registered for employee login, an OTP has been sent to it by SMS.';
 export const OTP_INVALID_MESSAGE = 'Invalid or expired OTP.';
 export const OTP_EXPIRED_MESSAGE = 'This OTP has expired. Please request a new OTP.';
 export const OTP_NONE_MESSAGE = 'No active OTP for this number. Please request a new OTP.';
@@ -41,8 +49,8 @@ export const otpIncorrectMessage = (remaining: number) =>
     ? `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
     : 'Incorrect OTP. Please request a new OTP.';
 export const OTP_UNAVAILABLE_MESSAGE =
-  'Mobile OTP login is not configured on this server: email (SMTP) delivery is not set up. ' +
-  'Please sign in with your password, or ask your administrator to configure email (see docs/EMAIL_OTP_SETUP.md).';
+  'Mobile OTP login is not configured on this server: neither SMS nor email (SMTP) delivery is set up. ' +
+  'Please sign in with your password, or ask your administrator to configure SMS or email (see docs/EMAIL_OTP_SETUP.md).';
 
 const PRIVILEGED_ROLES = ['SUPER_ADMIN', 'ADMIN', 'HR'];
 
@@ -118,18 +126,33 @@ export class OtpService {
     private readonly config: ConfigService,
     private readonly mail: MailService,
     private readonly audit: AuditService,
+    @Optional() private readonly sms?: SmsService,
   ) {}
 
+  channel(): OtpChannel | null {
+    if (this.sms?.isConfigured()) return 'sms';
+    if (this.mail?.isConfigured()) return 'email';
+    return null;
+  }
+
   isEnabled(): boolean {
-    return this.mail.isConfigured() && this.hashKey() !== null;
+    return this.channel() !== null && this.hashKey() !== null;
+  }
+
+  /** OTP validity in seconds: OTP_TTL_MINUTES clamped to 2–10 minutes, default 5. */
+  ttlSeconds(): number {
+    const n = Number(this.config.get<string>('OTP_TTL_MINUTES'));
+    if (!Number.isFinite(n) || n <= 0) return OTP_TTL_SECONDS;
+    return Math.round(Math.min(10, Math.max(2, n)) * 60);
   }
 
   status() {
     const enabled = this.isEnabled();
     return {
       enabled,
+      channel: enabled ? this.channel() : null,
       codeLength: OTP_LENGTH,
-      expiresInSeconds: OTP_TTL_SECONDS,
+      expiresInSeconds: this.ttlSeconds(),
       resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
       // Names no setting values: safe to show on the public login page.
       ...(enabled ? {} : { configurationError: OTP_UNAVAILABLE_MESSAGE }),
@@ -268,12 +291,15 @@ export class OtpService {
     const lockout = user?.status === UserStatus.LOCKED ? await this.lockoutMinutes(companyId) : undefined;
     if (!user || !isOtpEligible(user, lockout)) return null;
     const email = user.employee?.email?.trim().toLowerCase() ?? '';
+    const name = user.employee?.displayName || user.employee?.firstName || null;
+    // By SMS the code goes to the number itself, so no email is needed.
+    if (this.channel() === 'sms') return { userId: user.id, mobile, email, name };
     if (!isDeliverableEmail(email)) {
       // Same public response as any other number; HR must add a valid email to the employee record.
       this.logger.warn(`OTP login refused: employee with mobile ${maskMobile(mobile)} has no valid registered email. HR should update it.`);
       return null;
     }
-    return { userId: user.id, email, name: user.employee?.displayName || user.employee?.firstName || null };
+    return { userId: user.id, mobile, email, name };
   }
 
   /** Daily purge of old OTP rows (mobile numbers and IPs are personal data). */
@@ -350,7 +376,7 @@ export class OtpService {
           mobile,
           codeHash,
           purpose: 'login',
-          expiresAt: new Date(now + OTP_TTL_SECONDS * 1000),
+          expiresAt: new Date(now + this.ttlSeconds() * 1000),
           requestIp: ip ?? null,
           smsStatus: userId ? 'queued' : 'not_sent',
         },
@@ -365,22 +391,31 @@ export class OtpService {
     }
 
     return {
-      message: OTP_SENT_MESSAGE,
-      expiresInSeconds: OTP_TTL_SECONDS,
+      message: this.channel() === 'sms' ? OTP_SENT_SMS_MESSAGE : OTP_SENT_MESSAGE,
+      channel: this.channel(),
+      expiresInSeconds: this.ttlSeconds(),
       resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
     };
   }
 
-  /** Exposed for tests; emails the OTP and records the outcome (never the code). */
+  /** Exposed for tests; sends the OTP (SMS or email) and records the outcome (never the code). */
   async deliver(challengeId: string, recipient: OtpRecipient, code: string) {
+    if (this.channel() === 'sms' && this.sms) {
+      const result = await this.sms.sendOtp(recipient.mobile, code);
+      await this.prisma.otpChallenge.update({
+        where: { id: challengeId },
+        data: { smsStatus: result.ok ? 'sent' : 'failed', providerMessageId: result.messageId?.slice(0, 190) ?? null },
+      });
+      return result;
+    }
     const tpl = otpEmail({
       code,
-      expiresInMinutes: Math.round(OTP_TTL_SECONDS / 60),
+      expiresInMinutes: Math.round(this.ttlSeconds() / 60),
       employeeName: recipient.name,
       supportContact: this.config.get<string>('SUPPORT_CONTACT') ?? null,
     });
     const result = await this.mail.send({ to: recipient.email, subject: tpl.subject, text: tpl.text, html: tpl.html, category: 'otp' });
-    // Column keeps its historical name (sms_status); it records the email delivery outcome.
+    // Column sms_status records the delivery outcome for either channel.
     await this.prisma.otpChallenge.update({
       where: { id: challengeId },
       data: {

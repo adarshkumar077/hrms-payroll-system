@@ -93,6 +93,14 @@ services:
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_LOGIN_ID: ${BOOTSTRAP_ADMIN_LOGIN_ID:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      # SMS gateway: mobile OTP login by SMS (takes priority over email when set)
+      SMS_GATEWAY_URL: ${SMS_GATEWAY_URL:-}
+      SMS_AUTH_KEY: ${SMS_AUTH_KEY:-}
+      SMS_SENDER_ID: ${SMS_SENDER_ID:-}
+      SMS_ROUTE: ${SMS_ROUTE:-1}
+      SMS_TEMPLATE_ID: ${SMS_TEMPLATE_ID:-}
+      SMS_OTP_MESSAGE: ${SMS_OTP_MESSAGE:-}
+      OTP_TTL_MINUTES: ${OTP_TTL_MINUTES:-5}
       # Email (SMTP): mobile OTP login emails, notifications and admin alerts
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}

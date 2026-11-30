@@ -1,12 +1,39 @@
-# Email OTP login: setup and verification
+# Mobile OTP login (SMS or email): setup and verification
 
-Employees sign in with their **registered mobile number**. The one-time code is sent to the **email
-address HR has on file** for that employee, over your own SMTP server. No SMS provider is used, and
-MSG91 has been removed from the code.
+Employees sign in with their **registered mobile number**. The one-time code is sent **by SMS** when
+the SMS gateway is configured (section 0); otherwise it goes to the **email address HR has on file**
+for that employee, over your own SMTP server. MSG91 has been removed from the code.
 
 > **Status (27 Nov 2026): built and tested against a local mock SMTP server only.** No real email has
 > been delivered yet because no SMTP credentials have been provided. Do not tell staff that OTP login
 > works until the real-inbox test in step 4 passes.
+
+## 0. SMS delivery (preferred when configured)
+
+When the SMS gateway is configured, mobile OTP login sends the code **by SMS to the employee's
+registered mobile number** and no email is needed. Otherwise it falls back to email as described below.
+
+Settings (`.env.production` on the server, `apps/api/.env` locally):
+
+| Variable | Value |
+|---|---|
+| `SMS_GATEWAY_URL` | `http://136.243.135.116/http-tokenkeyapi.php` |
+| `SMS_AUTH_KEY` | the gateway's authentic key (secret, never commit it) |
+| `SMS_SENDER_ID` | `MAXITE` |
+| `SMS_ROUTE` | `1` |
+| `SMS_TEMPLATE_ID` | `1277178747382314628` (DLT template id) |
+| `SMS_OTP_MESSAGE` | empty = built-in registered template; `{#number#}` is replaced by the OTP, `\n` = line break |
+| `OTP_TTL_MINUTES` | `10` (the registered text says "valid for 10 minutes") |
+
+The server calls `GET <SMS_GATEWAY_URL>?authentic-key=…&senderid=…&route=…&number=91XXXXXXXXXX&message=…&templateid=…`.
+A gateway reply containing words such as "error" or "invalid" is recorded as a failed delivery (`otp_challenges.sms_status = failed`).
+The key, full numbers and message text are never logged.
+
+**Security note:** the gateway only accepts plain `http://`, so the key travels unencrypted between
+the server and the gateway. Ask the provider for an HTTPS endpoint and switch `SMS_GATEWAY_URL` when available.
+
+**Verify:** sign in on the login page → *Mobile OTP Login* → an active employee's mobile → the SMS should arrive within seconds.
+Then check `SELECT sms_status, provider_message_id FROM otp_challenges ORDER BY created_at DESC LIMIT 1;`.
 
 ## 1. How it works
 

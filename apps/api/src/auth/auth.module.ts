@@ -6,6 +6,7 @@ import { AuthController } from './auth.controller';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { SecurityModule } from '../security/security.module';
 import { OtpService } from './otp/otp.service';
+import { SmsService } from '../sms/sms.service';
 
 @Module({
   imports: [
@@ -14,7 +15,7 @@ import { OtpService } from './otp/otp.service';
     forwardRef(() => SecurityModule),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, OtpService],
+  providers: [AuthService, JwtStrategy, OtpService, SmsService],
   exports: [AuthService],
 })
 export class AuthModule {}

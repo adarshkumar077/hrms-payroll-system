@@ -21,6 +21,7 @@ export default function LoginPage() {
   // null = unknown (status not loaded yet); false = email (SMTP) is not configured on the server.
   const [otpEnabled, setOtpEnabled] = useState<boolean | null>(null);
   const [otpConfigError, setOtpConfigError] = useState('');
+  const [otpChannel, setOtpChannel] = useState<'sms' | 'email'>('email');
   const [resendIn, setResendIn] = useState(0);
   const [expiresIn, setExpiresIn] = useState(0);
   const [totpCode, setTotpCode] = useState('');
@@ -51,13 +52,14 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (mode !== 'otp' || otpEnabled !== null) return;
-    api<{ enabled: boolean; configurationError?: string }>('/auth/otp/status', {
+    api<{ enabled: boolean; channel?: 'sms' | 'email' | null; configurationError?: string }>('/auth/otp/status', {
       auth: false,
       retries: 0,
       timeoutMs: 3000,
     })
       .then((res) => {
         setOtpEnabled(Boolean(res.enabled));
+        if (res.channel === 'sms') setOtpChannel('sms');
         setOtpConfigError(res.enabled ? '' : res.configurationError ?? 'Mobile OTP login is not configured on this server.');
       })
       .catch(() => {
@@ -456,12 +458,14 @@ export default function LoginPage() {
           {mode === 'otp' && (
             <form onSubmit={otpSent ? onVerifyOtp : onRequestOtp} className="card p-4 sm:p-6 space-y-4">
               <p className="text-xs text-ink-500">
-                For employees: enter your registered mobile number and we will email a one-time code to the email
-                address registered with HR. Admin and HR users sign in with User ID and password.
+                {otpChannel === 'sms'
+                  ? 'For employees: enter your registered mobile number and we will send a one-time code to it by SMS.'
+                  : 'For employees: enter your registered mobile number and we will email a one-time code to the email address registered with HR.'}{' '}
+                Admin and HR users sign in with User ID and password.
               </p>
               {otpEnabled === false && otpConfigError && (
                 <div role="alert" className="text-sm text-danger bg-danger-light/50 rounded-xl px-3 py-2">
-                  <p className="font-medium">Email delivery not configured</p>
+                  <p className="font-medium">OTP delivery not configured</p>
                   <p className="mt-0.5">{otpConfigError}</p>
                 </div>
               )}
@@ -484,12 +488,16 @@ export default function LoginPage() {
                 <>
                   {otpInfo && !otpExpired && (
                     <div role="status" className="text-sm text-emerald-800 bg-emerald-50 rounded-xl px-3 py-2">
-                      <p className="font-medium">OTP sent by email{maskedMobile ? ` (mobile ${maskedMobile})` : ''}</p>
+                      <p className="font-medium">
+                        {otpChannel === 'sms' ? `OTP sent by SMS${maskedMobile ? ` to ${maskedMobile}` : ''}` : `OTP sent by email${maskedMobile ? ` (mobile ${maskedMobile})` : ''}`}
+                      </p>
                       <p className="mt-0.5">
                         {otpInfo} It expires in <span className="font-mono">{mmss(expiresIn)}</span>.
                       </p>
                       <p className="mt-1 text-xs text-emerald-900/80">
-                        Not in your inbox? Check the spam folder. If your email is missing or wrong, contact HR.
+                        {otpChannel === 'sms'
+                          ? 'Not received? Wait a minute and use Resend. If your mobile number is wrong, contact HR.'
+                          : 'Not in your inbox? Check the spam folder. If your email is missing or wrong, contact HR.'}
                       </p>
                     </div>
                   )}
