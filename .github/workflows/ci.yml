@@ -43,3 +43,43 @@ jobs:
       - run: npm run build:api
       - run: npm run build:web
       - run: npm audit --omit=dev --audit-level=high
+
+  api-php:
+    # PHP/Laravel backend (apps/api-php) for shared hosting; integration branch: flutter_tech_app
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: eitf
+          POSTGRES_PASSWORD: eitf_dev_password
+          POSTGRES_DB: eitf_hrms_php_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U eitf -d eitf_hrms_php_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: testing
+      APP_KEY: base64:Y29udGludWVfdGVzdF9rZXlfZml4ZWRfMzJieXRlcyE=
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: eitf_hrms_php_test
+      DB_USERNAME: eitf
+      DB_PASSWORD: eitf_dev_password
+    defaults:
+      run:
+        working-directory: apps/api-php
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_pgsql, bcmath, gd, intl, zip, mbstring
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: php artisan migrate --force
+      - run: vendor/bin/phpunit
