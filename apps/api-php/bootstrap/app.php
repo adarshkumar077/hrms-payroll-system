@@ -14,6 +14,10 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         // Stateless token API: no sessions/cookies middleware on the api group.
+        $middleware->alias([
+            'auth.jwt' => \App\Http\Middleware\JwtAuthenticate::class,
+            'roles' => \App\Http\Middleware\RequireRoles::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // Always JSON for the API; shape mirrors Nest's AllExceptionsFilter.

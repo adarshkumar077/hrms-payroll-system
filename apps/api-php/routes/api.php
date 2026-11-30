@@ -10,3 +10,9 @@ use Illuminate\Support\Facades\Route;
 */
 
 Route::get('health', [HealthController::class, 'check']);
+
+// One file per module (routes/api/<module>.php) so parallel ports never edit the same file.
+// Inside a module file: Route::middleware('auth.jwt')->group(...) and ->middleware('roles:HR,ADMIN').
+foreach (glob(__DIR__.'/api/*.php') ?: [] as $moduleRoutes) {
+    require $moduleRoutes;
+}

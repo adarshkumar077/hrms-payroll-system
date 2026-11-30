@@ -131,3 +131,12 @@ EmployeePayrollConfig, `payroll_runs` PayrollRun, `payroll_lines` PayrollLine (=
 Schema notes: there are **no departments/designations tables** — `employees.department` and
 `designation` are plain strings. A "payslip" is a `payroll_lines` row (`earnings_json` /
 `deductions_json`). Add further models the same way (extend `BaseModel`, set `$table`, casts).
+
+## Shared foundation for module ports (read before porting a module)
+- **PHP version:** run everything with PHP 8.2 to match Bluehost: `/opt/homebrew/opt/php@8.2/bin/php` (e.g. `/opt/homebrew/opt/php@8.2/bin/php vendor/bin/phpunit`). PHP 8.6 deprecations break tests.
+- **Routes:** one file per module, `routes/api/<module>.php`, auto-loaded by `routes/api.php`. Never edit another module's route file.
+- **Auth:** `Route::middleware('auth.jwt')` (JwtAuthenticate) and `->middleware('roles:HR,ADMIN,SUPER_ADMIN')` (RequireRoles, Nest @Roles semantics, 403 `Forbidden resource`). Current user: `App\Support\AuthUser::of($request)` (id, companyId, roles, employeeId, moduleAccess, forcePasswordChange).
+- **Tokens:** `App\Services\Auth\AccessToken` (HS256, `{sub, companyId, roles}`, JWT_ACCESS_SECRET), the same as Node.
+- **Settings:** `App\Support\Settings::get/bool/number/put` (company_settings JSON).
+- **Audit:** `App\Support\Audit::log(...)` (sanitised like Node).
+- **Tests:** `use DatabaseTransactions;` plus `Tests\Support\Fixtures::company()/user()/employee()` and `$this->authHeaders($user)`.

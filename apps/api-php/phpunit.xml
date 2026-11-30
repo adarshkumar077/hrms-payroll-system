@@ -21,6 +21,9 @@
         <env name="APP_ENV" value="testing"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
+        <env name="JWT_ACCESS_SECRET" value="test-access-secret-at-least-32-characters-long"/>
+        <env name="JWT_REFRESH_SECRET" value="test-refresh-secret-at-least-32-characters-long"/>
+        <env name="OTP_HASH_SECRET" value="test-otp-hash-secret-at-least-32-characters-long"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
         <env name="APP_KEY" value="base64:Y29udGludWVfdGVzdF9rZXlfZml4ZWRfMzJieXRlcyE="/>
         <env name="DB_CONNECTION" value="pgsql"/>
