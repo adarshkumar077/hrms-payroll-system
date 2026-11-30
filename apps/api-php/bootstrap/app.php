@@ -11,6 +11,10 @@ return Application::configure(basePath: dirname(__DIR__))
         api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         apiPrefix: 'api/v1',
+        then: function (): void {
+            // One-time shared-hosting installer (see routes/install.php).
+            \Illuminate\Support\Facades\Route::group([], base_path('routes/install.php'));
+        },
     )
     ->withMiddleware(function (Middleware $middleware): void {
         // Stateless token API: no sessions/cookies middleware on the api group.

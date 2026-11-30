@@ -1,5 +1,7 @@
 # EITF HRMS: Hosting on your own dedicated server
 
+> Hosting on **Bluehost shared hosting** (cPanel, PHP/Laravel API, no SSH)? Use [HOSTING-BLUEHOST-SHARED.md](HOSTING-BLUEHOST-SHARED.md). This document is the alternative for a VPS or your own server.
+
 Authoritative hosting plan for running the EITF HRMS + Payroll system on a machine **you own** (an on-premise server in your office, or a dedicated / bare-metal server you rent or buy). It is written for the IT person who installs and runs it, with a one-page summary for the business owner first.
 
 Every command, variable, port, service and path below was checked against the repository (`docker-compose.yml`, `.env.production.example`, `apps/api/docker-entrypoint.sh`, `deploy/`, `scripts/`). Where an older document disagrees with the code, this guide follows the code. See [Section 14](#14-superseded-or-stale-material-in-older-docs).
