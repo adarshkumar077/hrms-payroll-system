@@ -179,7 +179,9 @@ final class Statutory
             if (! $reg['slabs']) {
                 $fail("\$.incomeTax.regimes.$r.slabs", 'at least one slab required');
             }
-            if (($reg['slabs'][count($reg['slabs']) - 1]['upTo'] ?? 1) !== null) {
+            // `?? x` would treat an explicit null ("open-ended") as missing, so check the key.
+            $last = $reg['slabs'][count($reg['slabs']) - 1] ?? null;
+            if (! is_array($last) || ! array_key_exists('upTo', $last) || $last['upTo'] !== null) {
                 $fail("\$.incomeTax.regimes.$r.slabs", 'last slab must be open-ended (upTo: null)');
             }
         }
