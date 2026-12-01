@@ -75,4 +75,39 @@ class Employee extends BaseModel
     {
         return $this->hasMany(ShiftAssignment::class, 'employee_id');
     }
+
+    public function personal(): HasOne
+    {
+        return $this->hasOne(EmployeePersonal::class, 'employee_id');
+    }
+
+    public function employment(): HasOne
+    {
+        return $this->hasOne(EmployeeEmployment::class, 'employee_id');
+    }
+
+    public function bank(): HasOne
+    {
+        return $this->hasOne(EmployeeBank::class, 'employee_id');
+    }
+
+    public function government(): HasOne
+    {
+        return $this->hasOne(EmployeeGovernment::class, 'employee_id');
+    }
+
+    public function familyMembers(): HasMany
+    {
+        return $this->hasMany(EmployeeFamilyMember::class, 'employee_id');
+    }
+
+    public function emergencyContacts(): HasMany
+    {
+        return $this->hasMany(EmployeeEmergencyContact::class, 'employee_id');
+    }
+
+    public function statusHistory(): HasMany
+    {
+        return $this->hasMany(EmployeeStatusHistory::class, 'employee_id');
+    }
 }

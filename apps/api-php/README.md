@@ -140,3 +140,9 @@ Schema notes: there are **no departments/designations tables** — `employees.de
 - **Settings:** `App\Support\Settings::get/bool/number/put` (company_settings JSON).
 - **Audit:** `App\Support\Audit::log(...)` (sanitised like Node).
 - **Tests:** `use DatabaseTransactions;` plus `Tests\Support\Fixtures::company()/user()/employee()` and `$this->authHeaders($user)`.
+
+## B4 port: company, employees, employee-import, holidays, shifts
+Routes `routes/api/{company,employees,employee-import,holidays,shifts}.php`; services under `app/Services/{Company,Employees,EmployeeImport,Holidays,Shifts}`.
+- DTO validation: `App\Http\Requests\NestRequest` + `NestValidator` reproduce class-validator (`whitelist`/`forbidNonWhitelisted`) messages and ordering; reuse them for other modules (schema DSL documented in `NestValidator`). They read the raw body so Laravel's TrimStrings / ConvertEmptyStringsToNull do not alter input.
+- `App\Services\Employees\Payroll\{PayrollCalculator,Statutory}` are a port of the preview/statutory engine (payroll-calculator.ts + payroll/statutory) needed by `employees/:id/payroll-config`; the payroll module can adopt or replace them.
+- Node quirks kept: employee password DTO min length is 8 (service text says 5); `GET /me/shift` with no assignment returns an empty 200 body; POST routes return 201; `employees` list query rejects unknown params with 400.
