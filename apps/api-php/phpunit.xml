@@ -21,18 +21,27 @@
         <env name="APP_ENV" value="testing"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
-        <env name="JWT_ACCESS_SECRET" value="test-access-secret-at-least-32-characters-long"/>
-        <env name="JWT_REFRESH_SECRET" value="test-refresh-secret-at-least-32-characters-long"/>
-        <env name="OTP_HASH_SECRET" value="test-otp-hash-secret-at-least-32-characters-long"/>
+        <env name="JWT_ACCESS_SECRET" value="test-access-secret-at-least-32-characters-long" force="true"/>
+        <env name="JWT_REFRESH_SECRET" value="test-refresh-secret-at-least-32-characters-long" force="true"/>
+        <env name="OTP_HASH_SECRET" value="test-otp-hash-secret-at-least-32-characters-long" force="true"/>
+        <env name="SMS_GATEWAY_URL" value="" force="true"/>
+        <env name="SMS_AUTH_KEY" value="" force="true"/>
+        <env name="SMS_SENDER_ID" value="" force="true"/>
+        <env name="SMS_TEMPLATE_ID" value="" force="true"/>
+        <env name="SMS_OTP_MESSAGE" value="" force="true"/>
+        <env name="OTP_TTL_MINUTES" value="" force="true"/>
+        <env name="COOKIE_SECURE" value="" force="true"/>
+        <env name="SMTP_HOST" value="" force="true"/>
+        <env name="SMTP_FROM_EMAIL" value="" force="true"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
-        <env name="APP_KEY" value="base64:Y29udGludWVfdGVzdF9rZXlfZml4ZWRfMzJieXRlcyE="/>
-        <env name="DB_CONNECTION" value="pgsql"/>
-        <env name="DB_HOST" value="127.0.0.1"/>
-        <env name="DB_PORT" value="5435"/>
-        <env name="DB_DATABASE" value="eitf_hrms_php_test"/>
-        <env name="DB_USERNAME" value="eitf"/>
-        <env name="DB_PASSWORD" value="eitf_dev_password"/>
-        <env name="DB_URL" value=""/>
+        <env name="APP_KEY" value="base64:Y29udGludWVfdGVzdF9rZXlfZml4ZWRfMzJieXRlcyE=" force="true"/>
+        <env name="DB_CONNECTION" value="pgsql" force="true"/>
+        <env name="DB_HOST" value="127.0.0.1" force="true"/>
+        <env name="DB_PORT" value="5435" force="true"/>
+        <env name="DB_DATABASE" value="eitf_hrms_php_test" force="true"/>
+        <env name="DB_USERNAME" value="eitf" force="true"/>
+        <env name="DB_PASSWORD" value="eitf_dev_password" force="true"/>
+        <env name="DB_URL" value="" force="true"/>
         <env name="CACHE_STORE" value="array"/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
