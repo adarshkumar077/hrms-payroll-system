@@ -12,7 +12,6 @@ Route::middleware('auth.jwt')->group(function () {
         Route::get('me/payslips', [MeController::class, 'payslips']);
         Route::get('me/reports', [MeController::class, 'reports']);
         Route::patch('me/profile', [MeController::class, 'patchProfile']);
-        Route::put('me/profile', [MeController::class, 'patchProfile']);
         Route::get('me/salary', [MeController::class, 'salary']);
         Route::get('me/deposits', [MeController::class, 'deposits']);
         Route::get('me/loans', [MeController::class, 'loans']);
