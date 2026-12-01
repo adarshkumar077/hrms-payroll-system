@@ -7,6 +7,9 @@ import '../../features/employees/presentation/employees_page.dart';
 import '../../features/holidays/presentation/holidays_page.dart';
 import '../../features/leave/presentation/leave_page.dart';
 import '../../features/payroll/presentation/payroll_page.dart';
+import '../../features/payroll/presentation/payroll_run_page.dart';
+import '../../features/payroll/presentation/statutory_page.dart';
+import '../../features/payroll/presentation/tax_opening_page.dart';
 import '../../features/payslips/presentation/payslips_page.dart';
 import '../../features/profile/presentation/profile_page.dart';
 import '../../features/reports/presentation/reports_page.dart';
@@ -134,6 +137,25 @@ final List<AppRoute> appRoutes = [
     group: 'Compensation',
     roles: _admins,
     builder: () => const PayrollPage(),
+    subRoutes: [
+      // Static segments first so they win over ':id'.
+      GoRoute(path: 'statutory', builder: (_, _) => const StatutoryRulesPage()),
+      GoRoute(path: 'tax-opening', builder: (_, _) => const TaxOpeningPage()),
+      GoRoute(
+        path: ':id',
+        builder: (_, state) =>
+            PayrollRunPage(runId: state.pathParameters['id']!),
+        routes: [
+          GoRoute(
+            path: 'line/:lineId',
+            builder: (_, state) => PayrollLinePage(
+              runId: state.pathParameters['id']!,
+              lineId: state.pathParameters['lineId']!,
+            ),
+          ),
+        ],
+      ),
+    ],
   ),
   AppRoute(
     path: '/payslips',
@@ -142,6 +164,13 @@ final List<AppRoute> appRoutes = [
     group: 'Compensation',
     requiresEmployee: true,
     builder: () => const PayslipsPage(),
+    subRoutes: [
+      GoRoute(
+        path: ':id',
+        builder: (_, state) =>
+            PayslipDetailPage(id: state.pathParameters['id']!),
+      ),
+    ],
   ),
   AppRoute(
     path: '/reports',
