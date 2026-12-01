@@ -12,3 +12,9 @@ Artisan::command('inspire', function () {
 // Needs one cPanel cron:  * * * * * php artisan schedule:run
 Schedule::command('attendance:system-logout')->dailyAt('21:00')->timezone('Asia/Kolkata');
 Schedule::command('attendance:system-logout')->cron('8 * * * *')->timezone('Asia/Kolkata');
+
+// Auth: daily purge of OTP rows older than 7 days (Node: @Cron('30 3 * * *', Asia/Kolkata)).
+Artisan::command('otp:purge', function (\App\Services\Otp\OtpService $otp) {
+    $this->info('Purged '.$otp->purgeOldChallenges().' OTP challenge(s).');
+})->purpose('Delete OTP challenges older than 7 days');
+\Illuminate\Support\Facades\Schedule::command('otp:purge')->dailyAt('03:30')->timezone('Asia/Kolkata');

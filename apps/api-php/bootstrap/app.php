@@ -19,9 +19,25 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         // Stateless token API: no sessions/cookies middleware on the api group.
         $middleware->alias([
-            'auth.jwt' => \App\Http\Middleware\JwtAuthenticate::class,
+            'jwt' => \App\Http\Middleware\JwtAuthenticate::class,
             'roles' => \App\Http\Middleware\RequireRoles::class,
+            'ip.allowlist' => \App\Http\Middleware\EnforceIpAllowlist::class,
+            'auth.throttle' => \App\Http\Middleware\ThrottleAuthRoute::class,
         ]);
+        // `auth.jwt` = Nest's global guard chain for authenticated routes:
+        // JwtAuthGuard → PasswordChangeGuard → (RolesGuard) → IpAllowlistGuard → Require2faGuard.
+        $middleware->group('auth.jwt', [
+            \App\Http\Middleware\JwtAuthenticate::class,
+            \App\Http\Middleware\EnforcePasswordChange::class,
+            \App\Http\Middleware\EnforceIpAllowlist::class,
+            \App\Http\Middleware\Require2fa::class,
+        ]);
+        // Keep Nest's order when a route adds `roles:...` after `auth.jwt`.
+        $middleware->appendToPriorityList(\Illuminate\Routing\Middleware\SubstituteBindings::class, \App\Http\Middleware\JwtAuthenticate::class);
+        $middleware->appendToPriorityList(\App\Http\Middleware\JwtAuthenticate::class, \App\Http\Middleware\EnforcePasswordChange::class);
+        $middleware->appendToPriorityList(\App\Http\Middleware\EnforcePasswordChange::class, \App\Http\Middleware\RequireRoles::class);
+        $middleware->appendToPriorityList(\App\Http\Middleware\RequireRoles::class, \App\Http\Middleware\EnforceIpAllowlist::class);
+        $middleware->appendToPriorityList(\App\Http\Middleware\EnforceIpAllowlist::class, \App\Http\Middleware\Require2fa::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // Always JSON for the API; shape mirrors Nest's AllExceptionsFilter.

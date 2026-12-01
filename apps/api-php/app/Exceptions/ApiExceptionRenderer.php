@@ -72,7 +72,9 @@ final class ApiExceptionRenderer
         } elseif ($e instanceof HttpExceptionInterface) {
             $status = $e->getStatusCode();
             $message = $e->getMessage() !== '' ? $e->getMessage() : (self::STATUS_TEXT[$status] ?? self::GENERIC);
-            if ($status === 429) {
+            // Throttle middleware → Nest ThrottlerException text; a deliberate ApiException(429, msg)
+            // keeps its message (Nest HttpException, e.g. OTP cooldown "Please wait N seconds...").
+            if ($status === 429 && ! ($e instanceof ApiException && $e->getMessage() !== '')) {
                 $message = 'ThrottlerException: Too Many Requests';
             }
             if ($e instanceof ApiException) {

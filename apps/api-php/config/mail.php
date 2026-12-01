@@ -39,13 +39,17 @@ return [
 
         'smtp' => [
             'transport' => 'smtp',
-            'scheme' => env('MAIL_SCHEME'),
+            // SMTP_* are the Node API's keys (mail.service.ts); MAIL_* stay as Laravel fallbacks.
+            // SMTP_SECURE=true (or port 465) = implicit TLS; otherwise STARTTLS when offered.
+            'scheme' => env('MAIL_SCHEME', (env('SMTP_SECURE') !== null && env('SMTP_SECURE') !== '')
+                ? (filter_var(env('SMTP_SECURE'), FILTER_VALIDATE_BOOLEAN) ? 'smtps' : 'smtp')
+                : ((int) env('SMTP_PORT', 587) === 465 ? 'smtps' : null)),
             'url' => env('MAIL_URL'),
-            'host' => env('MAIL_HOST', '127.0.0.1'),
-            'port' => env('MAIL_PORT', 2525),
-            'username' => env('MAIL_USERNAME'),
-            'password' => env('MAIL_PASSWORD'),
-            'timeout' => null,
+            'host' => env('SMTP_HOST', env('MAIL_HOST', '127.0.0.1')),
+            'port' => env('SMTP_PORT', env('MAIL_PORT', 587)),
+            'username' => env('SMTP_USER', env('MAIL_USERNAME')),
+            'password' => env('SMTP_PASSWORD', env('MAIL_PASSWORD')),
+            'timeout' => 20,
             'local_domain' => env('MAIL_EHLO_DOMAIN', parse_url((string) env('APP_URL', 'http://localhost'), PHP_URL_HOST)),
         ],
 
@@ -111,8 +115,8 @@ return [
     */
 
     'from' => [
-        'address' => env('MAIL_FROM_ADDRESS', 'hello@example.com'),
-        'name' => env('MAIL_FROM_NAME', env('APP_NAME', 'Laravel')),
+        'address' => env('SMTP_FROM_EMAIL', env('MAIL_FROM_ADDRESS', 'hello@example.com')),
+        'name' => env('SMTP_FROM_NAME', env('MAIL_FROM_NAME', 'EITF HRMS')),
     ],
 
 ];
