@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -185,6 +186,22 @@ class ErrorMappingInterceptor extends Interceptor {
   }
 }
 
+/// Binary/text file returned by [ApiClient.download].
+class DownloadedFile {
+  const DownloadedFile({
+    required this.bytes,
+    required this.filename,
+    this.contentType,
+    this.headers = const {},
+  });
+  final Uint8List bytes;
+  final String filename;
+  final String? contentType;
+
+  /// Lower-cased response headers (first value), e.g. `x-missing-uan`.
+  final Map<String, String> headers;
+}
+
 /// Thin facade features use. All methods throw [ApiError] only.
 class ApiClient {
   ApiClient({
@@ -268,6 +285,49 @@ class ApiClient {
       );
       return res.data as T;
     } on DioException catch (e) {
+      throw ApiError.fromDio(e);
+    }
+  }
+
+  /// GET a file (xlsx, csv, txt, html). Throws [ApiError] only; error bodies
+  /// (JSON) are decoded so the server message is preserved.
+  Future<DownloadedFile> download(String path,
+      {Map<String, dynamic>? query, String fallbackName = 'download'}) async {
+    try {
+      final res = await dio.get<List<int>>(
+        path,
+        queryParameters: query,
+        options: Options(responseType: ResponseType.bytes),
+      );
+      final headers = <String, String>{
+        for (final e in res.headers.map.entries)
+          if (e.value.isNotEmpty) e.key.toLowerCase(): e.value.first,
+      };
+      final cd = headers['content-disposition'] ?? '';
+      final m = RegExp('filename="?([^";]+)"?').firstMatch(cd);
+      return DownloadedFile(
+        bytes: Uint8List.fromList(res.data ?? const []),
+        filename: m?.group(1) ?? fallbackName,
+        contentType: headers['content-type'],
+        headers: headers,
+      );
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      if (data is List<int> && e.response?.statusCode != null) {
+        try {
+          final j = jsonDecode(utf8.decode(data));
+          final fake = DioException(
+              requestOptions: e.requestOptions,
+              type: e.type,
+              response: Response(
+                  requestOptions: e.requestOptions,
+                  statusCode: e.response!.statusCode,
+                  data: j));
+          throw ApiError.fromDio(fake);
+        } on FormatException {
+          // fall through
+        }
+      }
       throw ApiError.fromDio(e);
     }
   }
