@@ -40,6 +40,8 @@ dependencies:
   dio: ^5.11.1
   intl: ^0.20.3
   flutter_secure_storage: ^11.2.0
+  image_picker: ^1.2.4
+  geolocator: ^14.1.2
 
 dev_dependencies:
   flutter_test:
