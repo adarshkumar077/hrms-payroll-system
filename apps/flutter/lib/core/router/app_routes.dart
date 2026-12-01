@@ -2,7 +2,11 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../features/attendance/presentation/attendance_page.dart';
+import '../../features/company/presentation/company_settings_page.dart';
 import '../../features/dashboard/presentation/dashboard_page.dart';
+import '../../features/employees/presentation/employee_detail_page.dart';
+import '../../features/employees/presentation/employee_form_page.dart';
+import '../../features/employees/presentation/employee_import_page.dart';
 import '../../features/employees/presentation/employees_page.dart';
 import '../../features/holidays/presentation/holidays_page.dart';
 import '../../features/leave/presentation/leave_page.dart';
@@ -10,7 +14,6 @@ import '../../features/payroll/presentation/payroll_page.dart';
 import '../../features/payslips/presentation/payslips_page.dart';
 import '../../features/profile/presentation/profile_page.dart';
 import '../../features/reports/presentation/reports_page.dart';
-import '../../features/settings/presentation/settings_page.dart';
 import '../../features/shifts/presentation/shifts_page.dart';
 import '../api/session.dart';
 
@@ -89,6 +92,28 @@ final List<AppRoute> appRoutes = [
     group: 'People',
     roles: _admins,
     builder: () => const EmployeesPage(),
+    subRoutes: [
+      GoRoute(
+        path: 'new',
+        builder: (_, _) => const EmployeeFormPage(),
+      ),
+      GoRoute(
+        path: 'import',
+        builder: (_, _) => const EmployeeImportPage(),
+      ),
+      GoRoute(
+        path: ':id',
+        builder: (_, s) =>
+            EmployeeDetailPage(employeeId: s.pathParameters['id']!),
+        routes: [
+          GoRoute(
+            path: 'edit',
+            builder: (_, s) =>
+                EmployeeFormPage(employeeId: s.pathParameters['id']),
+          ),
+        ],
+      ),
+    ],
   ),
   AppRoute(
     path: '/profile',
@@ -157,7 +182,7 @@ final List<AppRoute> appRoutes = [
     icon: Icons.settings_outlined,
     group: 'Settings',
     roles: const {Roles.superAdmin, Roles.hr},
-    builder: () => const SettingsPage(),
+    builder: () => const CompanySettingsPage(),
   ),
 ];
 
