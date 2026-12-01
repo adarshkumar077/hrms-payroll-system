@@ -47,6 +47,12 @@
 			</array>
 		</dict>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>EITF HRMS uses the camera to take a selfie when you punch in or out.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>EITF HRMS records your location when you punch in or out to verify where attendance was marked.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>EITF HRMS may let you choose a photo as your attendance selfie.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>
