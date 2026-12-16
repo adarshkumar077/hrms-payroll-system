@@ -674,7 +674,11 @@ class AttendanceService
         ];
     }
 
-    /** Excel-style attendance sheet rows for one employee (or every active employee for HR). */
+    /**
+     * Excel-style attendance sheet rows for one employee (or every active employee for HR).
+     * Status, earnings and running total come from MonthLedger so the screen matches the workbook
+     * and payroll; this only adds times, locations and selfie flags from the records.
+     */
     public function attendanceSheet(AuthUser $user, array $opts): array
     {
         $year = $opts['year'];
@@ -700,50 +704,29 @@ class AttendanceService
         $empIds = $employees->pluck('id')->all();
         $records = $empIds ? AttendanceRecord::where('company_id', $user->companyId)->where('date', '>=', $from)->where('date', '<=', $to)
             ->whereIn('employee_id', $empIds)->orderBy('employee_id')->orderBy('date')->get(self::LIST_COLUMNS) : collect();
-        $payrollByEmp = $empIds ? DB::table('employee_payroll_configs')->whereIn('employee_id', $empIds)->pluck('gross_monthly', 'employee_id')->all() : [];
-        $holidayRows = Holiday::where('company_id', $user->companyId)
-            ->where(fn ($q) => $q->where(fn ($w) => $w->where('date', '>=', $from)->where('date', '<=', $to))->orWhere('repeat_yearly', true))
-            ->orderBy('date')->get();
         $selfieFlags = $this->selfiePresenceFlags($user->companyId, $from, $to, $empIds);
-
-        $dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
         $byEmpDate = [];
         foreach ($records as $r) {
             $byEmpDate[$r->employee_id.':'.Tz::dateKey($r->date)] = $r;
         }
-        $calendarHolidays = AttendanceCalendar::holidaysForMonth($holidayRows->map(fn ($h) => [
-            'id' => $h->id, 'name' => $h->name, 'date' => Tz::dateKey($h->date), 'type' => $h->type, 'isPaid' => (bool) $h->is_paid,
-            'systemTag' => $h->system_tag, 'dayStatus' => $h->day_status, 'repeatYearly' => (bool) $h->repeat_yearly,
-        ])->all(), $year, $month);
-        $holidayByDate = [];
-        foreach ($calendarHolidays as $h) {
-            $holidayByDate[AttendanceCalendar::toDateKey($h['date'])] = $h;
+        $ledgers = [];
+        foreach ($empIds ? app(\App\Services\Ledger\MonthLedger::class)->forCompany($user->companyId, $year, $month, $empIds) : [] as $l) {
+            $ledgers[$l['employee']['id']] = $l;
         }
-        $lastSaturday = AttendanceCalendar::resolveLastSaturdayOff($year, $month, $calendarHolidays);
-        $daysInMonth = Tz::daysInMonth($year, $month);
 
         $privileged = $this->isHr($user);
         $rows = [];
 
         foreach ($employees as $emp) {
             $showGeo = $privileged || ($user->employeeId && $emp->id === $user->employeeId);
-            $grossMonthly = Money::toNumber($payrollByEmp[$emp->id] ?? 0);
-            $dailySalary = Money::toNumber(DailyPay::dailySalary($grossMonthly, $daysInMonth));
-            $runningTotal = 0;
+            $ledger = $ledgers[$emp->id];
+            $dailySalary = $ledger['dailySalary'];
+            $runningTotal = $dailySalary === null ? null : 0;
 
-            for ($d = 1; $d <= $daysInMonth; $d++) {
-                $dt = CarbonImmutable::create($year, $month, $d, 0, 0, 0, 'UTC');
-                $key = $dt->format('Y-m-d');
+            foreach ($ledger['days'] as $day) {
+                $key = $day['date'];
                 $record = $byEmpDate[$emp->id.':'.$key] ?? null;
-                $dayName = $dayNames[$dt->dayOfWeek];
-                $cal = AttendanceCalendar::resolveCalendarDay([
-                    'dateKey' => $key, 'utcDay' => $dt->dayOfWeek, 'holiday' => $holidayByDate[$key] ?? null,
-                    'lastSaturday' => $lastSaturday, 'hasCheckIn' => (bool) $record?->check_in_at,
-                ]);
                 $outLabel = AttendancePrivacy::checkOutSourceLabel($record?->check_out_source);
-                $hasCheckout = (bool) $record?->check_out_at;
-                $workMins = $hasCheckout ? AttendanceFormat::workMinutesBetween($record?->check_in_at, $record?->check_out_at, $record?->work_minutes) : null;
-                $otMins = $hasCheckout ? ($record?->overtime_minutes ?? 0) : 0;
                 $inLoc = $showGeo
                     ? AttendanceFormat::shortLocation($record?->check_in_address, $record?->check_in_latitude, $record?->check_in_longitude)
                     : '—';
@@ -754,47 +737,26 @@ class AttendanceService
                     $outLoc = $short !== '—' ? $short : ($outLabel === 'Auto Checkout' ? 'Auto Checkout' : '—');
                 }
 
-                $preservedNoPunch = $record?->status && ! $record->check_in_at && $record->status !== 'A'
-                    && in_array($record->status, ['PL', 'ULOB', 'OD', 'WFH', 'HD', 'H', 'PH', 'WO', 'L', 'P'], true);
-                if ($record?->check_in_at) {
-                    $status = $record->status;
-                } elseif ($preservedNoPunch) {
-                    $status = $record->status;
-                } elseif ($cal['autoStatus']) {
-                    $status = $cal['autoStatus'];
-                } else {
-                    $status = 'A';
+                $earning = $day['counted'] ? $day['earning'] : null;
+                if ($earning !== null) {
+                    $runningTotal = Money::toNumber(Money::add($runningTotal, $earning));
                 }
-
-                $todaysEarnings = null;
-                if ($record?->check_in_at && ! $hasCheckout) {
-                    $todaysEarnings = null;
-                } elseif ($preservedNoPunch) {
-                    $todaysEarnings = Money::toNumber(DailyPay::dailyEarning($record->status, $dailySalary, ['holidayPaid' => $cal['paid']])['amount']);
-                } elseif ($cal['autoStatus']) {
-                    $todaysEarnings = $cal['paid']
-                        ? Money::toNumber(DailyPay::dailyEarning($cal['autoStatus'], $dailySalary, ['holidayPaid' => $cal['paid']])['amount'])
-                        : 0;
-                } elseif ($record) {
-                    $todaysEarnings = Money::toNumber(DailyPay::dailyEarning($record->status, $dailySalary, ['holidayPaid' => $cal['paid']])['amount']);
-                }
-
-                if ($todaysEarnings !== null) {
-                    $runningTotal = Money::toNumber(Money::add($runningTotal, $todaysEarnings));
-                }
+                $workMins = $day['workMinutes'];
+                $otMins = (int) $day['overtimeMinutes'];
 
                 $flag = $selfieFlags[$emp->id.':'.$key] ?? null;
                 $rows[] = [
                     'employeeId' => $emp->id, 'employeeCode' => $emp->employee_code,
                     'employeeName' => $emp->first_name.($emp->last_name ? ' '.$emp->last_name : ''),
-                    'date' => $key, 'dayName' => $dayName, 'holidayName' => $cal['holidayName'], 'holidayType' => $cal['holidayType'],
-                    'isPaid' => $cal['paid'],
+                    'date' => $key, 'dayName' => $day['dayName'], 'holidayName' => $day['holidayName'], 'holidayType' => $day['holidayType'],
+                    'isPaid' => $day['counted'] && $day['fraction'] > 0,
                     'inTime' => AttendanceFormat::formatTime($record?->check_in_at), 'inLocation' => $inLoc,
                     'outTime' => AttendanceFormat::formatTime($record?->check_out_at), 'outLocation' => $outLoc,
-                    'status' => $status,
+                    'status' => $day['counted'] ? $day['status'] : $day['expectedStatus'],
+                    'statusLabel' => $day['counted'] ? $day['statusLabel'] : null,
                     'workingHours' => AttendanceFormat::formatMinutes($workMins),
                     'overtime' => AttendanceFormat::formatMinutes($otMins > 0 ? $otMins : null),
-                    'dailySalary' => $dailySalary, 'todaysEarnings' => $todaysEarnings, 'runningTotal' => $runningTotal,
+                    'dailySalary' => $dailySalary, 'todaysEarnings' => $earning, 'runningTotal' => $runningTotal,
                     'hasCheckInSelfie' => $showGeo ? ($flag['hasIn'] ?? false) : false,
                     'hasCheckOutSelfie' => $showGeo ? ($flag['hasOut'] ?? false) : false,
                     'checkInSelfieUrl' => null, 'checkOutSelfieUrl' => null,
@@ -806,8 +768,11 @@ class AttendanceService
                     'checkOutLongitude' => $showGeo ? ($record?->check_out_longitude) : null,
                     'workMinutes' => $workMins, 'overtimeMinutes' => $otMins,
                     'checkOutSource' => $record?->check_out_source, 'checkOutLabel' => $outLabel,
-                    'isLate' => (bool) $record?->is_late, 'lateMinutes' => $record?->late_minutes ?? 0,
-                    'department' => $emp->department, 'designation' => $emp->designation, 'grossMonthly' => $grossMonthly,
+                    'isLate' => $day['isLate'], 'lateMinutes' => $day['lateMinutes'],
+                    'lateNo' => $day['lateNo'], 'lateConverted' => $day['lateConverted'],
+                    'missingCheckout' => $day['missingCheckout'] || ($day['open'] && $key < \App\Services\Ledger\MonthLedger::todayKey()),
+                    'paid' => $day['paid'], 'counted' => $day['counted'], 'source' => $day['source'],
+                    'department' => $emp->department, 'designation' => $emp->designation, 'grossMonthly' => $ledger['grossMonthly'],
                 ];
             }
         }
@@ -815,7 +780,10 @@ class AttendanceService
         return ['year' => $year, 'month' => $month, 'employeeId' => $employeeId, 'rows' => $rows];
     }
 
-    /** Multi-sheet .xlsx of the attendance sheet. @return array{filename:string,content:string,contentType:string} */
+    /**
+     * Monthly attendance + payroll workbook (App\Services\Reports\MonthlyWorkbook), built from MonthLedger.
+     * @return array{filename:string,content:string,contentType:string}
+     */
     public function exportSheetExcel(AuthUser $user, array $opts): array
     {
         if ($opts['scope'] === 'all' && ! $this->isHr($user)) {
@@ -831,26 +799,17 @@ class AttendanceService
             $opts['employeeId'] = $user->employeeId;
         }
 
-        if ($opts['scope'] === 'one' && ! empty($opts['employeeId'])) {
-            $this->reapplyLateConversionsForMonth($user->companyId, $opts['employeeId'], $opts['year'], $opts['month']);
-        } elseif ($opts['scope'] === 'all') {
-            $this->reapplyLateConversionsForCompanyMonth($user->companyId, $opts['year'], $opts['month']);
-        }
+        $reports = app(\App\Services\Reports\AttendanceReports::class);
+        $all = $opts['scope'] === 'all';
+        $ledgers = $reports->ledgers($user->companyId, $opts['year'], $opts['month'], $all ? null : $opts['employeeId']);
+        $run = $all ? $reports->payrollRun($user->companyId, $opts['year'], $opts['month']) : null;
+        $companyName = \App\Services\Reports\ReportFormat::companyName($user->companyId);
 
-        $sheet = $this->attendanceSheet($user, [
-            'employeeId' => $opts['scope'] === 'all' ? null : ($opts['employeeId'] ?? null),
-            'year' => $opts['year'], 'month' => $opts['month'],
-        ]);
+        $content = (new \App\Services\Reports\MonthlyWorkbook)->build($companyName, $opts['year'], $opts['month'], $ledgers, $run);
 
-        $company = \App\Models\Company::find($user->companyId);
-        $companyName = ($company?->legal_name ?: $company?->name) ?: 'Enhance IT Infrastructure (EITF)';
-        $lateToHalf = max(1, (int) $this->setting($user->companyId, 'attendance.late_marks_to_half_day', 3));
-
-        $content = SheetXlsx::build($companyName, $sheet['year'], $sheet['month'], $lateToHalf, $sheet['rows']);
-
-        $ym = sprintf('%d-%02d', $sheet['year'], $sheet['month']);
-        $first = $sheet['rows'][0]['employeeCode'] ?? 'employee';
-        $filename = $opts['scope'] === 'all'
+        $ym = sprintf('%d-%02d', $opts['year'], $opts['month']);
+        $first = $ledgers[0]['employee']['code'] ?? 'employee';
+        $filename = $all
             ? "attendance-payroll-all-{$ym}.xlsx"
             : 'attendance-payroll-'.preg_replace('/[^\w.-]+/', '_', (string) $first)."-{$ym}.xlsx";
 

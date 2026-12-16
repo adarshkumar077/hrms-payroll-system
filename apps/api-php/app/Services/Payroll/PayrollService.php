@@ -496,7 +496,9 @@ class PayrollService
             $deductions[] = self::item('LOP', 'Loss of Pay', PayrollCalculator::calcProratedAmount($lopBase, $lopDays, $workingDaysApprox));
         }
 
-        if (Incentive::isEligible(Incentive::tallyMonthAttendance($attendance), $incentiveRules)) {
+        // No salary configured → no incentive (rules: pay values are null without a salary; the ledger agrees).
+        $hasSalary = Money::sumBy($earnings, fn ($e) => $e['amount'] ?? 0)->isGreaterThan(0);
+        if ($hasSalary && Incentive::isEligible(Incentive::tallyMonthAttendance($attendance), $incentiveRules)) {
             $earnings[] = self::item('INCENTIVE', 'Attendance Incentive', $incentiveAmount);
         }
 
