@@ -45,3 +45,10 @@ DateTime? parseDate(Object? v) => v is String ? DateTime.tryParse(v) : null;
 
 num toNum(Object? v) =>
     v is num ? v : (v is String ? num.tryParse(v) ?? 0 : 0);
+
+/// Parses a nullable money/number field (`null` stays null).
+num? numOrNull(Object? v) =>
+    v is num ? v : (v is String ? num.tryParse(v) : null);
+
+/// Money, or an em dash when the value is missing. Never renders null as ₹0.
+String inrOrDash(num? v) => v == null ? '—' : inr(v);

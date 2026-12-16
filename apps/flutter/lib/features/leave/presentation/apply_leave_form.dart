@@ -149,6 +149,13 @@ class _ApplyLeaveFormState extends ConsumerState<ApplyLeaveForm> {
             child: Text('Available: $_available',
                 style: const TextStyle(color: Brand.ink500)),
           ),
+        if (t?.code == 'PL')
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text('Maximum 1 PL can be approved per calendar month.',
+                key: ValueKey('pl-max-hint'),
+                style: TextStyle(color: Brand.warning)),
+          ),
         const SizedBox(height: 12),
         Row(children: [
           Expanded(

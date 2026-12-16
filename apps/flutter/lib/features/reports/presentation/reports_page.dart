@@ -9,6 +9,7 @@ import '../../../core/util/format.dart';
 import '../../../core/widgets/page_parts.dart';
 import '../../auth/data/auth_controller.dart';
 import '../data/reports_repository.dart';
+import 'attendance_reports_view.dart';
 
 const _moneyColumn = r'(gross|net|pay|amount|salary|ctc|cost|balance|deduction|^pf|tds|esi|tax|deposit|outstanding|emiAmount|loan)';
 
@@ -21,7 +22,10 @@ String humanize(String key) {
 }
 
 String formatCell(String column, Object? v) {
-  if (v == null) return '';
+  if (v == null) {
+    // Missing money is a dash, never ₹0.
+    return RegExp(_moneyColumn, caseSensitive: false).hasMatch(column) ? '—' : '';
+  }
   if (v is num && RegExp(_moneyColumn, caseSensitive: false).hasMatch(column)) {
     return inr(v);
   }
@@ -32,14 +36,34 @@ String formatCell(String column, Object? v) {
   return '$v';
 }
 
-class ReportsPage extends ConsumerStatefulWidget {
+/// Reports hub: attendance & payroll reports plus the general catalogue.
+class ReportsPage extends StatelessWidget {
   const ReportsPage({super.key});
 
   @override
-  ConsumerState<ReportsPage> createState() => _ReportsPageState();
+  Widget build(BuildContext context) => const DefaultTabController(
+        length: 2,
+        child: Column(children: [
+          TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: [Tab(text: 'Attendance & payroll'), Tab(text: 'Other reports')],
+          ),
+          Expanded(
+              child: TabBarView(
+                  children: [AttendanceReportsView(), GeneralReportsView()])),
+        ]),
+      );
 }
 
-class _ReportsPageState extends ConsumerState<ReportsPage> {
+class GeneralReportsView extends ConsumerStatefulWidget {
+  const GeneralReportsView({super.key});
+
+  @override
+  ConsumerState<GeneralReportsView> createState() => _ReportsPageState();
+}
+
+class _ReportsPageState extends ConsumerState<GeneralReportsView> {
   late int _year = DateTime.now().year;
   late int _month = DateTime.now().month;
   final _employee = TextEditingController();

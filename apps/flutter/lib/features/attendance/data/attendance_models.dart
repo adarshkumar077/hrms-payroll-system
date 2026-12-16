@@ -183,6 +183,10 @@ class DayRecord {
     this.checkOutAt,
     this.workMinutes,
     this.isLate = false,
+    this.missingCheckout = false,
+    this.statusOverride = false,
+    this.checkInMapsUrl,
+    this.checkOutMapsUrl,
   });
 
   final String status;
@@ -190,6 +194,12 @@ class DayRecord {
   final String? checkOutAt;
   final num? workMinutes;
   final bool isLate;
+  final bool missingCheckout;
+  final bool statusOverride;
+
+  /// Only present for SA/HR/ADMIN.
+  final String? checkInMapsUrl;
+  final String? checkOutMapsUrl;
 
   static DayRecord? fromJson(Object? v) {
     if (v is! Map) return null;
@@ -199,6 +209,10 @@ class DayRecord {
       checkOutAt: v['checkOutAt'] as String?,
       workMinutes: v['workMinutes'] as num?,
       isLate: v['isLate'] == true,
+      missingCheckout: v['missingCheckout'] == true,
+      statusOverride: v['statusOverride'] == true || v['override'] == true,
+      checkInMapsUrl: v['checkInMapsUrl'] as String?,
+      checkOutMapsUrl: v['checkOutMapsUrl'] as String?,
     );
   }
 }

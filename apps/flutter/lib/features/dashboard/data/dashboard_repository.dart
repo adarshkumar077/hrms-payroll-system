@@ -5,9 +5,12 @@ import '../../auth/data/auth_controller.dart';
 import '../../payroll/data/payroll_models.dart';
 
 class LeaveBalanceItem {
-  const LeaveBalanceItem(this.name, this.available);
+  const LeaveBalanceItem(this.name, this.available, {this.code = ''});
   final String name;
   final num available;
+
+  /// Leave type code, e.g. `PL` (paid leave).
+  final String code;
 }
 
 class MeHome {
@@ -56,7 +59,8 @@ class DashboardRepository {
       final lt = asMap(b['leaveType']);
       final name = (lt['name'] ?? lt['code'] ?? b['name'] ?? 'Leave') as String;
       final avail = b['available'] ?? b['balance'] ?? 0;
-      return LeaveBalanceItem(name, avail is num ? avail : num.tryParse('$avail') ?? 0);
+      return LeaveBalanceItem(name, avail is num ? avail : num.tryParse('$avail') ?? 0,
+          code: '${lt['code'] ?? ''}');
     }).toList();
   }
 

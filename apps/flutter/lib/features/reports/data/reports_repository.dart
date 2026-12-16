@@ -60,11 +60,82 @@ class ReportData {
     return cols;
   }
 
+  /// Tolerant parse for attendance reports: `{rows: [...]}`, a bare list, or
+  /// the first list of objects found in the body.
+  static ReportData parseLoose(Object? body) {
+    if (body is List) return ReportData(rows: asMapList(body));
+    if (body is Map) {
+      final j = body.cast<String, dynamic>();
+      if (j['rows'] is List) return ReportData.fromJson(j);
+      for (final e in j.entries) {
+        if (e.value is List && (e.value as List).every((x) => x is Map)) {
+          return ReportData(
+              rows: asMapList(e.value),
+              note: j['note'] as String?,
+              title: j['title'] as String?);
+        }
+      }
+    }
+    return const ReportData(rows: []);
+  }
+
   factory ReportData.fromJson(Map<String, dynamic> j) => ReportData(
         rows: asMapList(j['rows']),
         note: j['note'] as String?,
         title: j['title'] as String?,
       );
+}
+
+/// Attendance & payroll report kinds served by `reports/attendance/{kind}`.
+const attendanceReportKinds = <(String, String)>[
+  ('daily', 'Daily attendance'),
+  ('monthly', 'Monthly attendance'),
+  ('employee', 'Employee-wise'),
+  ('present-absent', 'Present / Absent'),
+  ('late-marks', 'Late marks'),
+  ('half-days', 'Half days'),
+  ('leave', 'Leave'),
+  ('holidays', 'Holidays'),
+  ('overtime', 'Overtime (not paid)'),
+  ('payroll', 'Payroll'),
+  ('deductions', 'Deductions'),
+  ('annual', 'Annual'),
+  ('salary-slip', 'Salary slip'),
+  ('complete-payroll', 'Complete payroll'),
+];
+
+class AttendanceReportQuery {
+  const AttendanceReportQuery({
+    required this.kind,
+    required this.year,
+    required this.month,
+    this.useRange = false,
+    this.from,
+    this.to,
+    this.employeeId,
+  });
+  final String kind;
+  final int year;
+  final int month;
+  final bool useRange;
+  final String? from;
+  final String? to;
+  final String? employeeId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AttendanceReportQuery &&
+      other.kind == kind &&
+      other.year == year &&
+      other.month == month &&
+      other.useRange == useRange &&
+      other.from == from &&
+      other.to == to &&
+      other.employeeId == employeeId;
+
+  @override
+  int get hashCode =>
+      Object.hash(kind, year, month, useRange, from, to, employeeId);
 }
 
 typedef ReportQuery = ({ReportBase base, String kind, int year, int month});
@@ -89,6 +160,30 @@ class ReportsRepository {
         query: _q(year, month), fallbackName: '$kind.$ext');
   }
 
+  /// Attendance & payroll report kinds (contract D).
+  Map<String, dynamic> _aq(AttendanceReportQuery q) => {
+        'year': q.year,
+        if (q.useRange && q.from != null && q.to != null) ...{
+          'from': q.from,
+          'to': q.to,
+        } else
+          'month': q.month,
+        'employeeId': ?q.employeeId,
+      };
+
+  Future<ReportData> loadAttendance(AttendanceReportQuery q) async =>
+      ReportData.parseLoose(await api.get<Object?>(
+          '/reports/attendance/${q.kind}',
+          query: _aq(q)));
+
+  /// [format]: `excel` | `pdf`.
+  Future<DownloadedFile> exportAttendance(
+      AttendanceReportQuery q, String format) {
+    final ext = format == 'excel' ? 'xlsx' : 'pdf';
+    return api.download('/reports/attendance/${q.kind}/export/$format',
+        query: _aq(q), fallbackName: '${q.kind}.$ext');
+  }
+
   /// Emails the report to the caller. Returns the masked address.
   Future<String?> email(ReportBase base, String kind,
       {required int year, required int month}) async {
@@ -106,3 +201,7 @@ final reportDataProvider = FutureProvider.autoDispose
     .family<ReportData, ReportQuery>((ref, q) => ref
         .watch(reportsRepoProvider)
         .load(q.base, q.kind, year: q.year, month: q.month));
+
+final attendanceReportProvider = FutureProvider.autoDispose
+    .family<ReportData, AttendanceReportQuery>(
+        (ref, q) => ref.watch(reportsRepoProvider).loadAttendance(q));

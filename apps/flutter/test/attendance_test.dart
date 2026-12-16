@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'api_client_test.dart' show FakeAdapter;
+import 'people_test_utils.dart';
 
 ApiClient apiWith(FakeAdapter a) => ApiClient.create(
     tokens: MemoryTokenStore()..accessToken = 't',
@@ -218,10 +219,18 @@ void main() {
   });
 
   group('monthly grid', () {
-    testWidgets('tapping a cell edits its status via PUT', (t) async {
+    testWidgets('tapping a cell opens the day sheet and saves via PUT',
+        (t) async {
+      t.view.physicalSize = const Size(900, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
       final now = DateTime.now();
+      final mm = now.month.toString().padLeft(2, '0');
       final a = FakeAdapter((o) async {
         if (o.method == 'PUT') return (200, {});
+        if (o.path.startsWith('/attendance/records/')) {
+          return (200, {'employee': {'id': 'e1', 'name': 'Asha K'}, 'record': {'status': 'P'}, 'punches': [], 'auditLogs': []});
+        }
         return (
           200,
           {
@@ -234,19 +243,26 @@ void main() {
           }
         );
       });
-      await t.pumpWidget(host(a, const MonthlyGridView()));
+      await t.pumpWidget(peopleHost(a, const MonthlyGridView()));
       await t.pumpAndSettle();
       expect(find.text('Asha K'), findsOneWidget);
 
       await t.tap(find.byKey(const ValueKey('cell-e1-3')));
       await t.pumpAndSettle();
-      await t.tap(find.byKey(const ValueKey('status-HD')));
+      await t.ensureVisible(find.byKey(const ValueKey('edit-status')));
+      await t.tap(find.byKey(const ValueKey('edit-status')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('HD  Half day').last);
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const ValueKey('edit-note')), 'Left early');
+      await t.ensureVisible(find.byKey(const ValueKey('edit-save')));
+      await t.tap(find.byKey(const ValueKey('edit-save')));
       await t.pumpAndSettle();
 
       final put = a.requests.firstWhere((r) => r.method == 'PUT');
-      final mm = now.month.toString().padLeft(2, '0');
       expect(put.path, '/attendance/e1/${now.year}-$mm-03');
       expect(put.data['status'], 'HD');
+      expect(put.data['note'], 'Left early');
     });
   });
 }

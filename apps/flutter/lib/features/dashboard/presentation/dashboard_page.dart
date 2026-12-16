@@ -8,6 +8,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/util/format.dart';
 import '../../../core/widgets/page_parts.dart';
 import '../../auth/data/auth_controller.dart';
+import '../../attendance/presentation/today_dashboard.dart';
 import '../../payroll/data/payroll_models.dart';
 import '../data/dashboard_repository.dart';
 
@@ -131,6 +132,8 @@ class DashboardPage extends ConsumerWidget {
         style: theme.textTheme.bodyMedium?.copyWith(color: Brand.ink500),
       ),
       const SizedBox(height: 20),
+      if (isAdmin) const AdminTodaySection(),
+      if (hasEmployee) const MyTodaySection(),
       if (cards.isEmpty)
         const Text('Nothing to show yet. Use the navigation to open a module.')
       else

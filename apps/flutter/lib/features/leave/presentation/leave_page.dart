@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/api/api_error.dart';
 import '../../../core/api/session.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/page_parts.dart';
+import '../../attendance/data/attendance_repository.dart';
 import '../../auth/data/auth_controller.dart';
 import '../data/leave_models.dart';
 import '../data/leave_repository.dart';
@@ -69,11 +71,21 @@ class _ApplyTab extends ConsumerWidget {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            _UlobWarning(),
             Text('Balances', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
             Wrap(spacing: 8, runSpacing: 8, children: [
               for (final b in bs) BalanceCard(balance: b),
             ]),
+            if (_hasPl(bs))
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                    'Paid leave (PL): at most 1 PL can be approved in a calendar month. '
+                    'Unused PL carries forward.',
+                    key: ValueKey('pl-hint'),
+                    style: TextStyle(color: Brand.ink500)),
+              ),
             const SizedBox(height: 24),
             Text('Apply for leave',
                 style: Theme.of(context).textTheme.titleMedium),
@@ -96,6 +108,32 @@ class _ApplyTab extends ConsumerWidget {
         );
       }, () => ref.invalidate(myBalancesProvider)),
       () => ref.invalidate(leaveTypesProvider),
+    );
+  }
+}
+
+bool _hasPl(List<LeaveBalance> bs) => bs.any((b) => b.type?.code == 'PL');
+
+/// ULOB warning from the balances response, falling back to the month ledger.
+class _UlobWarning extends ConsumerWidget {
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    var warn = ref.watch(myBalancesResultProvider).asData?.value.ulob;
+    if (warn?.warning != true) {
+      final n = DateTime.now();
+      warn = ref
+          .watch(monthLedgerProvider(
+              (year: n.year, month: n.month, employeeId: null)))
+          .asData
+          ?.value
+          .ulob;
+    }
+    if (warn?.warning != true) return const SizedBox.shrink();
+    return InfoBanner(
+      'ULOB warning: ${warn!.inWindow} unpaid absences in the last ${warn.windowMonths} months. '
+      'The 4th ULOB and every later one is deducted as 2 days.',
+      color: Brand.danger,
+      icon: Icons.warning_amber_rounded,
     );
   }
 }

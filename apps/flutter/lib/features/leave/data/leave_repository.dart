@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_client.dart';
 import '../../auth/data/auth_controller.dart';
+import '../../attendance/data/ledger_models.dart';
 import 'leave_models.dart';
 
 List<T> _list<T>(Object? raw, T Function(Map<String, dynamic>) f) =>
@@ -18,10 +19,22 @@ class LeaveRepository {
   Future<List<LeaveType>> seedTypes() async => _list(
       await _api.post<List<dynamic>>('/leave/types/seed'), LeaveType.fromJson);
 
-  Future<List<LeaveBalance>> myBalances({int? year}) async => _list(
-      await _api.get<List<dynamic>>('/me/leave/balances',
-          query: {'year': ?year}),
-      LeaveBalance.fromJson);
+  /// L3. Accepts a bare list or `{balances: [...], ulob: {...}}`.
+  Future<({List<LeaveBalance> balances, UlobInfo? ulob})> myBalancesResult(
+      {int? year}) async {
+    final r = await _api
+        .get<Object?>('/me/leave/balances', query: {'year': ?year});
+    if (r is Map) {
+      return (
+        balances: _list(r['balances'] ?? r['items'], LeaveBalance.fromJson),
+        ulob: UlobInfo.parse(r['ulob'])
+      );
+    }
+    return (balances: _list(r, LeaveBalance.fromJson), ulob: null);
+  }
+
+  Future<List<LeaveBalance>> myBalances({int? year}) async =>
+      (await myBalancesResult(year: year)).balances;
 
   Future<LeaveApplication> apply(ApplyRequest r) async =>
       LeaveApplication.fromJson(await _api.post<Map<String, dynamic>>(
@@ -64,8 +77,12 @@ final leaveRepoProvider =
 final leaveTypesProvider = FutureProvider.autoDispose<List<LeaveType>>(
     (ref) => ref.watch(leaveRepoProvider).types());
 
+final myBalancesResultProvider = FutureProvider.autoDispose<
+        ({List<LeaveBalance> balances, UlobInfo? ulob})>(
+    (ref) => ref.watch(leaveRepoProvider).myBalancesResult());
+
 final myBalancesProvider = FutureProvider.autoDispose<List<LeaveBalance>>(
-    (ref) => ref.watch(leaveRepoProvider).myBalances());
+    (ref) async => (await ref.watch(myBalancesResultProvider.future)).balances);
 
 final myApplicationsProvider =
     FutureProvider.autoDispose<List<LeaveApplication>>(

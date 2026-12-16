@@ -5,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/api/api_error.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/util/dates.dart';
+import '../../../core/util/open_link.dart';
 import '../data/attendance_models.dart';
 import '../data/attendance_repository.dart';
+import 'attendance_day_sheet.dart';
 
 /// Lets the user pick a status. Returns null when cancelled.
 Future<String?> pickStatus(BuildContext context,
@@ -124,17 +126,11 @@ class _DailyMarkingViewState extends ConsumerState<DailyMarkingView> {
   DateTime _date = DateTime.now();
 
   Future<void> _mark(EmployeeDay row) async {
-    final s = await pickStatus(context,
-        title: 'Mark ${row.employee.name}', current: row.status);
-    if (s == null) return;
-    try {
-      await ref
-          .read(attendanceRepoProvider)
-          .setStatus(row.employee.id, dateKey(_date), s);
-      ref.invalidate(consoleProvider);
-    } catch (e) {
-      if (mounted) _snack(context, errorMessage(e));
-    }
+    final saved = await showAttendanceDaySheet(context,
+        employeeId: row.employee.id,
+        employeeName: row.employee.name,
+        date: dateKey(_date));
+    if (saved == true) ref.invalidate(consoleProvider);
   }
 
   Future<void> _bulk(List<EmployeeDay> rows) async {
@@ -177,9 +173,9 @@ class _DailyMarkingViewState extends ConsumerState<DailyMarkingView> {
           context,
           data,
           (r) => ListTile(
+            key: ValueKey('row-${r.employee.id}'),
             title: Text(r.employee.name),
-            subtitle: Text(
-                '${r.employee.employeeCode}  In ${timeOf(r.record?.checkInAt)}  Out ${timeOf(r.record?.checkOutAt)}'),
+            subtitle: _RowDetail(row: r),
             trailing: _statusPill(r.status),
             onTap: () => _mark(r),
           ),
@@ -188,6 +184,50 @@ class _DailyMarkingViewState extends ConsumerState<DailyMarkingView> {
       ),
     ]);
   }
+}
+
+/// In/out times, badges and (admins) map links under a console row.
+class _RowDetail extends StatelessWidget {
+  const _RowDetail({required this.row});
+  final EmployeeDay row;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = row.record;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(
+          '${row.employee.employeeCode}  In ${timeOf(r?.checkInAt)}  Out ${timeOf(r?.checkOutAt)}'),
+      if (r != null &&
+          (r.missingCheckout ||
+              r.statusOverride ||
+              (r.checkInMapsUrl ?? '').isNotEmpty ||
+              (r.checkOutMapsUrl ?? '').isNotEmpty))
+        Wrap(spacing: 6, runSpacing: 4, children: [
+          if (r.missingCheckout)
+            const AttendanceBadge('Missing checkout', Brand.danger),
+          if (r.statusOverride)
+            const AttendanceBadge('Set by admin', Brand.brand600),
+          if ((r.checkInMapsUrl ?? '').isNotEmpty)
+            _MapChip('In map', r.checkInMapsUrl!),
+          if ((r.checkOutMapsUrl ?? '').isNotEmpty)
+            _MapChip('Out map', r.checkOutMapsUrl!),
+        ]),
+    ]);
+  }
+}
+
+class _MapChip extends StatelessWidget {
+  const _MapChip(this.label, this.url);
+  final String label;
+  final String url;
+  @override
+  Widget build(BuildContext context) => ActionChip(
+        avatar: const Icon(Icons.place_outlined, size: 16),
+        label: Text(label),
+        tooltip: 'Open in Google Maps',
+        visualDensity: VisualDensity.compact,
+        onPressed: () => openLink(url),
+      );
 }
 
 /// Read-only day view of the team (AT15).
@@ -248,16 +288,9 @@ class _MonthlyGridViewState extends ConsumerState<MonthlyGridView> {
   String _date(int day) => dateKey(DateTime(_month.year, _month.month, day));
 
   Future<void> _editCell(MonthlyGrid grid, EmployeeRef e, int day) async {
-    final date = _date(day);
-    final s = await pickStatus(context,
-        title: '${e.name} - $date', current: grid.statusAt(e.id, date));
-    if (s == null) return;
-    try {
-      await ref.read(attendanceRepoProvider).setStatus(e.id, date, s);
-      ref.invalidate(monthlyGridProvider);
-    } catch (err) {
-      if (mounted) _snack(context, errorMessage(err));
-    }
+    final saved = await showAttendanceDaySheet(context,
+        employeeId: e.id, employeeName: e.name, date: _date(day));
+    if (saved == true) ref.invalidate(monthlyGridProvider);
   }
 
   Future<void> _bulkDay(MonthlyGrid grid) async {

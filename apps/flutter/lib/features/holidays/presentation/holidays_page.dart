@@ -11,10 +11,11 @@ import '../data/holidays_repository.dart';
 class HolidaysPage extends ConsumerWidget {
   const HolidaysPage({super.key});
 
-  Future<void> _edit(BuildContext context, WidgetRef ref, {Holiday? h}) async {
+  Future<void> _edit(BuildContext context, WidgetRef ref,
+      {Holiday? h, bool weeklyOff = false}) async {
     final saved = await showDialog<bool>(
       context: context,
-      builder: (_) => HolidayDialog(holiday: h),
+      builder: (_) => HolidayDialog(holiday: h, weeklyOff: weeklyOff),
     );
     if (saved == true) ref.invalidate(holidaysProvider);
   }
@@ -50,18 +51,27 @@ class HolidaysPage extends ConsumerWidget {
                 onPressed: () =>
                     ref.read(holidayYearProvider.notifier).set(year + 1),
               ),
-              if (manage)
+              if (manage) ...[
+                OutlinedButton.icon(
+                  key: const ValueKey('add-weekly-off'),
+                  onPressed: () => _edit(context, ref, weeklyOff: true),
+                  icon: const Icon(Icons.weekend_outlined),
+                  label: const Text('Mark weekly off'),
+                ),
+                const SizedBox(width: 8),
                 FilledButton.icon(
                   onPressed: () => _edit(context, ref),
                   icon: const Icon(Icons.add),
                   label: const Text('Add holiday'),
                 ),
+              ],
             ]),
           ],
         ),
         const SizedBox(height: 4),
         const Text(
-          'Sundays and the last Saturday of each month are automatic paid weekly offs.',
+          'Sundays and one designated Saturday a month (the last Saturday unless moved) are weekly offs. '
+          'Holidays and weekly offs are paid unless marked Unpaid; an unpaid day pays nothing.',
           style: TextStyle(color: Brand.ink500),
         ),
         const SizedBox(height: 12),
@@ -95,10 +105,29 @@ class HolidaysPage extends ConsumerWidget {
                         ListTile(
                           title: Text(h.name),
                           subtitle: Text(
-                              '${DateFormat('EEE, dd MMM yyyy').format(h.dateTime)} · ${holidayTypeLabel(h.type)} · ${h.isPaid ? 'Paid' : 'Unpaid'}'
-                              '${h.lastSaturdayOverride ? ' · Last Saturday override' : ''}'),
+                              '${DateFormat('EEE, dd MMM yyyy').format(h.dateTime)} · ${h.isWeeklyOff ? 'Weekly off' : holidayTypeLabel(h.type)} · ${h.isPaid ? 'Paid' : 'Unpaid'}'
+                              '${h.lastSaturdayOverride ? ' · Designated Saturday (moved)' : ''}'),
                           trailing: manage
                               ? Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Tooltip(
+                                    message: h.isPaid ? 'Paid' : 'Unpaid',
+                                    child: Switch(
+                                      key: ValueKey('paid-${h.id}'),
+                                      value: h.isPaid,
+                                      onChanged: (v) async {
+                                        try {
+                                          await ref
+                                              .read(holidaysRepoProvider)
+                                              .update(h.id, {'isPaid': v});
+                                          ref.invalidate(holidaysProvider);
+                                        } catch (err) {
+                                          if (context.mounted) {
+                                            toast(context, errorMessage(err));
+                                          }
+                                        }
+                                      },
+                                    ),
+                                  ),
                                   IconButton(
                                     tooltip: 'Edit',
                                     icon: const Icon(Icons.edit_outlined),
@@ -145,8 +174,11 @@ class HolidaysPage extends ConsumerWidget {
 
 /// Add / edit dialog. Validation mirrors the web: name and date required.
 class HolidayDialog extends ConsumerStatefulWidget {
-  const HolidayDialog({super.key, this.holiday});
+  const HolidayDialog({super.key, this.holiday, this.weeklyOff = false});
   final Holiday? holiday;
+
+  /// New entry preset as an unpaid weekly off.
+  final bool weeklyOff;
 
   @override
   ConsumerState<HolidayDialog> createState() => _HolidayDialogState();
@@ -154,10 +186,12 @@ class HolidayDialog extends ConsumerStatefulWidget {
 
 class _HolidayDialogState extends ConsumerState<HolidayDialog> {
   final _form = GlobalKey<FormState>();
-  late final _name = TextEditingController(text: widget.holiday?.name);
+  late final _name = TextEditingController(
+      text: widget.holiday?.name ?? (widget.weeklyOff ? 'Weekly Off' : null));
   late String? _date = widget.holiday?.date;
   late String _type = widget.holiday?.type ?? 'FESTIVAL';
-  late bool _paid = widget.holiday?.isPaid ?? true;
+  late bool _paid = widget.holiday?.isPaid ?? !widget.weeklyOff;
+  late bool _weeklyOff = widget.holiday?.isWeeklyOff ?? widget.weeklyOff;
   late bool _lastSat = widget.holiday?.lastSaturdayOverride ?? false;
   bool _busy = false;
   String? _error;
@@ -192,6 +226,7 @@ class _HolidayDialogState extends ConsumerState<HolidayDialog> {
       'type': _type,
       'isPaid': _paid,
       'lastSaturdayOverride': _lastSat,
+      'dayStatus': _weeklyOff ? 'WO' : 'PH',
     };
     try {
       final repo = ref.read(holidaysRepoProvider);
@@ -251,14 +286,23 @@ class _HolidayDialogState extends ConsumerState<HolidayDialog> {
                   onChanged: (v) => setState(() => _type = v!),
                 ),
                 SwitchListTile(
+                  key: const ValueKey('weekly-off-switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Weekly off (not a festival holiday)'),
+                  value: _weeklyOff,
+                  onChanged: (v) => setState(() => _weeklyOff = v),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('paid-switch'),
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Paid'),
+                  subtitle: const Text('Unpaid days pay nothing'),
                   value: _paid,
                   onChanged: (v) => setState(() => _paid = v),
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Override last Saturday weekly off'),
+                  title: const Text('Move the designated Saturday weekly off to this date'),
                   value: _lastSat,
                   onChanged: (v) => setState(() => _lastSat = v),
                 ),

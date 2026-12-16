@@ -23,6 +23,7 @@ class Holiday {
     required this.scope,
     required this.isPaid,
     this.systemTag,
+    this.dayStatus,
   });
 
   final String id;
@@ -35,6 +36,10 @@ class Holiday {
   final bool isPaid;
   final String? systemTag;
 
+  /// `WO` = designated weekly off; `PH` = holiday.
+  final String? dayStatus;
+
+  bool get isWeeklyOff => dayStatus == 'WO';
   bool get lastSaturdayOverride => systemTag == 'LAST_SATURDAY_OVERRIDE';
   DateTime get dateTime => DateTime.parse(date);
 
@@ -46,6 +51,7 @@ class Holiday {
         scope: (j['scope'] ?? 'ALL') as String,
         isPaid: j['isPaid'] != false,
         systemTag: j['systemTag'] as String?,
+        dayStatus: j['dayStatus'] as String?,
       );
 }
 

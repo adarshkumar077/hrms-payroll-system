@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../auth/data/auth_controller.dart';
 import 'admin_views.dart';
+import 'ledger_view.dart';
 import 'my_attendance_view.dart';
 
 /// Attendance module. Everyone with an employee profile gets "My attendance"
@@ -18,6 +19,8 @@ class AttendancePage extends ConsumerWidget {
     final hasEmployee = user?.employeeId != null;
     final tabs = <(String, Widget)>[
       if (hasEmployee) ('My attendance', const MyAttendanceView()),
+      if (hasEmployee || isAdmin)
+        (isAdmin ? 'Daily earnings' : 'My earnings', const LedgerView()),
       if (isAdmin) ('Daily marking', const DailyMarkingView()),
       if (isAdmin) ('Monthly grid', const MonthlyGridView()),
       if (isAdmin) ('Team', const TeamView()),
