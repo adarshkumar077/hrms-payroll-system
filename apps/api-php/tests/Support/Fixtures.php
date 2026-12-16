@@ -45,6 +45,21 @@ final class Fixtures
         ], $attrs));
     }
 
+    /**
+     * Mark every day of a month Present (no punches) for employees that have no row on that day,
+     * so payroll tests start from full attendance (a past day with no entry counts as Absent).
+     */
+    public static function presentAllMonth(Company $company, Employee $employee, int $year, int $month): void
+    {
+        $days = (int) \Carbon\CarbonImmutable::create($year, $month, 1)->daysInMonth;
+        for ($d = 1; $d <= $days; $d++) {
+            $date = sprintf('%04d-%02d-%02d', $year, $month, $d);
+            if (! \App\Models\AttendanceRecord::where('employee_id', $employee->id)->where('date', $date)->exists()) {
+                \App\Models\AttendanceRecord::create(['company_id' => $company->id, 'employee_id' => $employee->id, 'date' => $date, 'status' => 'P']);
+            }
+        }
+    }
+
     /** A login account with one role; pass an employee to link it (ESS users). */
     public static function user(Company $company, string $role = 'EMPLOYEE', ?Employee $employee = null, array $attrs = []): User
     {

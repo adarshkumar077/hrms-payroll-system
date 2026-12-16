@@ -2,6 +2,8 @@
 
 namespace App\Services\Payroll;
 
+use App\Services\Ledger\MonthLedger;
+
 use App\Exceptions\ApiException;
 use App\Models\AttendanceRecord;
 use App\Models\Employee;
@@ -365,10 +367,15 @@ class PayrollService
             ->where('financial_year', Common::financialYearOf($year, $month))->get()->keyBy('employee_id');
         $esiPeriodMonths = Common::priorMonthsInEsiPeriod($year, $month);
 
+        $ledgers = [];
+        foreach (app(MonthLedger::class)->forCompany($companyId, $year, $month, $employees->pluck('id')->all()) as $l) {
+            $ledgers[$l['employee']['id']] = $l;
+        }
+
         $runId = DB::transaction(function () use (
             $companyId, $year, $month, $existing, $employees, $from, $to, $workingDaysApprox,
             $esdEnabled, $esdAmount, $incentiveAmount, $incentiveRules, $statutoryRules, $priorByEmp,
-            $openingByEmp, $esiPeriodMonths,
+            $openingByEmp, $esiPeriodMonths, $ledgers,
         ) {
             $payroll = $existing ?? PayrollRun::create([
                 'company_id' => $companyId, 'year' => $year, 'month' => $month, 'status' => 'DRAFT',
@@ -378,7 +385,10 @@ class PayrollService
             }
 
             foreach ($employees as $emp) {
-                $line = $this->computeLine($emp, $year, $month, $from, $to, $workingDaysApprox, $esdEnabled, $esdAmount,
+                $ledger = $ledgers[$emp->id] ?? null;
+                $line = ($ledger && $ledger['netPayable'] !== null)
+                    ? $this->lineFromLedger($emp, $ledger, $statutoryRules, $priorByEmp[$emp->id] ?? [], $openingByEmp->get($emp->id), $esiPeriodMonths)
+                    : $this->computeLine($emp, $year, $month, $from, $to, $workingDaysApprox, $esdEnabled, $esdAmount,
                     $incentiveAmount, $incentiveRules, $statutoryRules, $priorByEmp[$emp->id] ?? [],
                     $openingByEmp->get($emp->id), $esiPeriodMonths);
                 PayrollLine::create(array_merge($line, [
@@ -580,6 +590,84 @@ class PayrollService
             'employer_pf_epf' => Money::toDb($statutory['employerPfEpf'] ?? 0),
             'employer_esi' => Money::toDb($statutory['employerEsi'] ?? 0),
             'statutory_json' => $statutory ? $statutory['statutory'] : null,
+        ];
+    }
+
+    /**
+     * Payroll line straight from the month ledger (docs/ATTENDANCE-PAYROLL-RULES.md), so the payslip,
+     * the Excel and the dashboards show the same numbers. The statutory engine only supplies
+     * employer contributions and the statutory breakdown.
+     */
+    private function lineFromLedger(Employee $emp, array $l, array $statutoryRules, array $priorLines, ?EmployeeTaxOpeningBalance $opening, array $esiPeriodMonths): array
+    {
+        $gross = $l['grossMonthly'];
+        $c = $l['counts'];
+        $lop = Money::nonNegative(Money::sub($gross, $l['earnings']['base']));
+
+        $earnings = [self::item('SALARY', 'Salary', Money::round2($gross))];
+        if ($l['earnings']['incentive'] > 0) {
+            $earnings[] = self::item('INCENTIVE', 'Attendance Incentive', $l['earnings']['incentive']);
+        }
+        foreach ($l['earnings']['extra'] as $x) {
+            $earnings[] = self::item($x['code'], $x['name'], $x['amount']);
+        }
+
+        $deductions = [];
+        $d = $l['deductions'];
+        foreach ([['PF', 'Provident Fund', $d['pf']], ['ESI', 'ESI (Employee)', $d['esi']], ['TDS', 'TDS ('.$d['tdsBasis'].')', $d['tds']],
+            ['PT', 'Professional Tax', $d['pt']], ['ESD', 'Security Deposit', $d['esd']]] as [$code, $name, $amt]) {
+            if ($amt > 0) {
+                $deductions[] = self::item($code, $name, $amt);
+            }
+        }
+        if ($lop->isGreaterThan(0)) {
+            $parts = array_filter([
+                $c['absent'] ? "Absent {$c['absent']}" : null,
+                $c['halfDays'] ? "Half day {$c['halfDays']}" : null,
+                $c['ulob'] ? "ULOB {$c['ulob']}".($c['ulobPenaltyDays'] ? " (+{$c['ulobPenaltyDays']} penalty)" : '') : null,
+                $c['unpaidWeeklyOffs'] + $c['unpaidHolidays'] ? 'Unpaid off '.($c['unpaidWeeklyOffs'] + $c['unpaidHolidays']) : null,
+                $c['notCountedDays'] ? "Not employed/not yet {$c['notCountedDays']}" : null,
+            ]);
+            $deductions[] = self::item('LOP', 'Loss of Pay ('.implode(', ', $parts).')', $lop);
+        }
+        foreach ($d['other'] as $o) {
+            $deductions[] = self::item($o['code'], $o['name'], $o['amount']);
+        }
+
+        $rawCfg = EmployeePayrollConfig::where('employee_id', $emp->id)->value('config_json');
+        $cfg = PayrollCalculator::normalizePayrollConfig(is_string($rawCfg) ? json_decode($rawCfg, true) : $rawCfg);
+        $prior = Prior::applyOpeningBalance(Prior::summarize($priorLines, $esiPeriodMonths), $opening ? [
+            'taxableGross' => $opening->taxable_gross, 'tdsDeducted' => $opening->tds_deducted, 'professionalTax' => $opening->professional_tax,
+        ] : null);
+        $statutory = PayrollCalculator::calcPayrollPreview($gross, $cfg, [
+            'rules' => $statutoryRules, 'year' => $l['year'], 'month' => $l['month'], 'taxRegime' => $emp->tax_regime,
+            'declaredDeductions' => $emp->old_regime_declared_deductions ?? 0, 'ptState' => $emp->pt_state, 'gender' => $emp->gender,
+            'monthlyGross' => Money::add($l['earnings']['base'], $l['earnings']['incentive']), 'pfWage' => $l['earnings']['base'],
+            'priorTaxableGross' => $prior['priorTaxableGross'], 'priorTdsDeducted' => $prior['priorTdsDeducted'],
+            'priorProfessionalTax' => $prior['priorProfessionalTax'], 'esiPeriodEligible' => $prior['esiPeriodEligible'],
+        ]);
+
+        ['gross' => $g, 'totalDeductions' => $ded, 'net' => $net] = PayrollCalculator::calcPayslipTotals($earnings, $deductions);
+
+        $statJson = is_array($statutory['statutory'] ?? null) ? $statutory['statutory'] : [];
+        $statJson['ledger'] = [
+            'calendarDays' => $l['calendarDays'], 'paidDays' => $l['paidDays'], 'dailySalary' => $l['dailySalary'],
+            'counts' => $c, 'earnings' => $l['earnings'], 'incentive' => $l['incentive'], 'tdsBasis' => $d['tdsBasis'],
+            'netPayable' => $l['netPayable'],
+        ];
+
+        return [
+            'earnings_json' => $earnings,
+            'deductions_json' => $deductions,
+            'gross_earnings' => Money::toDb($g),
+            'total_deductions' => Money::toDb($ded),
+            'net_pay' => Money::toDb($net),
+            'attendance_days' => $l['paidDays'],
+            'lop_days' => $l['unpaidDays'],
+            'employer_pf_eps' => Money::toDb($statutory['employerPfEps'] ?? 0),
+            'employer_pf_epf' => Money::toDb($statutory['employerPfEpf'] ?? 0),
+            'employer_esi' => Money::toDb($statutory['employerEsi'] ?? 0),
+            'statutory_json' => $statJson,
         ];
     }
 

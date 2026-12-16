@@ -19,6 +19,7 @@ Route::middleware('auth.jwt')->group(function () {
 
     // Any authenticated user (scoped to self inside the service)
     Route::get('attendance/sheet', [AttendanceController::class, 'sheet']);
+    Route::get('attendance/ledger', [\App\Http\Controllers\Api\V1\LedgerController::class, 'show']);
     Route::get('attendance/sheet/export/excel', [AttendanceController::class, 'exportSheetExcel']);
     Route::get('attendance/records/{employeeId}/{date}', [AttendanceController::class, 'recordDetail']);
 

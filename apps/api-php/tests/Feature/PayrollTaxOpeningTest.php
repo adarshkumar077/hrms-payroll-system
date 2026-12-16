@@ -31,6 +31,10 @@ class PayrollTaxOpeningTest extends TestCase
                 ]],
             ]);
         }
+        foreach ([$a, $b] as $e) {
+            Fixtures::presentAllMonth($co, $e, 2026, 12);
+        }
+        \App\Services\Ledger\MonthLedger::$todayOverride = '2099-12-31';
         $sa = $this->authHeaders(Fixtures::user($co, 'SUPER_ADMIN'));
         $url = '/api/v1/payroll/tax-opening-balances';
 
@@ -64,6 +68,7 @@ class PayrollTaxOpeningTest extends TestCase
         $this->assertLessThanOrEqual(1, abs($ta['monthlyTds'] - max(0, ($ta['annualTax'] - 90000) / 4)));
         $this->assertGreaterThan($tb['annualTax'], $ta['annualTax']);
 
+        \App\Services\Ledger\MonthLedger::$todayOverride = null;
         $listed = $this->getJson("{$url}?financialYear=2026-27", $sa)->assertOk();
         $listed->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.tdsDeducted', 90000)->assertJsonPath('rows.0.taxableGross', 1200000);
         $id = $listed->json('rows.0.id');

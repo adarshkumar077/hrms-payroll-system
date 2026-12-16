@@ -9,6 +9,7 @@ use App\Models\Employee;
 use App\Models\EmployeePayrollConfig;
 use App\Models\EsdLedgerEntry;
 use App\Models\PayrollRun;
+use App\Services\Ledger\MonthLedger;
 use App\Services\Payroll\PayrollService;
 use App\Support\AuthUser;
 use App\Support\Settings;
@@ -31,6 +32,18 @@ class PayrollRunTest extends TestCase
         'esi' => ['enabled' => false, 'mode' => 'statutory'],
         'professionalTax' => ['enabled' => false, 'amount' => 0],
     ];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        MonthLedger::$todayOverride = '2099-12-31';
+    }
+
+    protected function tearDown(): void
+    {
+        MonthLedger::$todayOverride = null;
+        parent::tearDown();
+    }
 
     private function svc(): PayrollService
     {
@@ -91,6 +104,9 @@ class PayrollRunTest extends TestCase
         self::config($other, $outsider, 50000);
         foreach ([3, 4] as $day) {
             AttendanceRecord::create(['company_id' => $co->id, 'employee_id' => $lop->id, 'date' => sprintf('2027-06-%02d', $day), 'status' => 'A']);
+        }
+        foreach ([$gross, $basic, $lop] as $x) {
+            Fixtures::presentAllMonth($co, $x, 2027, 6);
         }
         $hr = self::auth($co, ['HR']);
 
@@ -201,6 +217,7 @@ class PayrollRunTest extends TestCase
         $co = Fixtures::company();
         $emp = Fixtures::employee($co);
         self::config($co, $emp, 25000);
+        Fixtures::presentAllMonth($co, $emp, 2027, 8);
         $sa = Fixtures::user($co, 'SUPER_ADMIN');
         $hr = Fixtures::user($co, 'HR');
         $me = Fixtures::user($co, 'EMPLOYEE', $emp);
