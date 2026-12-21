@@ -149,6 +149,23 @@ class PayrollGoldenOct2026Test extends TestCase
 
         $dbTotal = DB::selectOne('select sum(net_pay)::text as t from payroll_lines where payroll_run_id = ?', [$phpRun->id])->t;
         $this->assertSame((string) $total, $dbTotal);
+
+        // The monthly Excel workbook (formulas, calculated by PhpSpreadsheet) equals the payroll run.
+        $reports = app(\App\Services\Reports\AttendanceReports::class);
+        $xlsx = (new \App\Services\Reports\MonthlyWorkbook)->build('EITF', 2026, 10, $reports->ledgers($companyId, 2026, 10), $reports->payrollRun($companyId, 2026, 10));
+        $f = tempnam(sys_get_temp_dir(), 'gold').'.xlsx';
+        file_put_contents($f, $xlsx);
+        $sum = \PhpOffice\PhpSpreadsheet\IOFactory::load($f)->getSheetByName('Summary');
+        @unlink($f);
+        $cells = [];
+        for ($r = 1; $r <= $sum->getHighestRow(); $r++) {
+            $cells[(string) $sum->getCell("A{$r}")->getValue()] = $r;
+        }
+        foreach (array_keys(self::EXPECTED) as $code) {
+            $this->assertEqualsWithDelta((float) $actual[$code]->net_pay, $sum->getCell('Q'.$cells[$code])->getCalculatedValue(), 0.001, "{$code} workbook net");
+        }
+        $this->assertEqualsWithDelta((float) $dbTotal, $sum->getCell('Q'.$cells['TOTAL'])->getCalculatedValue(), 0.001, 'workbook total = run');
+        $this->assertSame('YES', $sum->getCell('D'.$cells['Matches payroll'])->getCalculatedValue());
         fwrite(STDERR, "\n[golden Oct 2026] ".implode(' | ', $report)." | TOTAL NET {$dbTotal}\n");
     }
 }

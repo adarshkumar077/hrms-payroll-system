@@ -58,6 +58,28 @@ class MonthLedger
         return $this->build($emp, $year, $month, $this->companyContext($companyId, $year, $month));
     }
 
+    /**
+     * Company calendar for a month (weekly offs + holidays) as the ledger resolves it.
+     * @return array<int, array{date:string,dayName:string,status:?string,name:?string,type:?string,paid:bool}>
+     */
+    public function calendar(string $companyId, int $year, int $month): array
+    {
+        $ctx = $this->companyContext($companyId, $year, $month);
+        $out = [];
+        for ($d = 1; $d <= $ctx['days']; $d++) {
+            $key = sprintf('%04d-%02d-%02d', $year, $month, $d);
+            $dow = (int) CarbonImmutable::create($year, $month, $d, 0, 0, 0, 'UTC')->dayOfWeek;
+            $cal = AttendanceCalendar::resolveCalendarDay([
+                'dateKey' => $key, 'utcDay' => $dow, 'holiday' => $ctx['holidayByDate'][$key] ?? null,
+                'lastSaturday' => $ctx['lastSaturday'], 'hasCheckIn' => false,
+            ]);
+            $out[] = ['date' => $key, 'dayName' => self::DAY_NAMES[$dow], 'status' => $cal['autoStatus'],
+                'name' => $cal['holidayName'], 'type' => $cal['holidayType'] ?? null, 'paid' => (bool) $cal['paid']];
+        }
+
+        return $out;
+    }
+
     // ── company-wide inputs (settings + calendar), loaded once per month ────────────────
 
     private function companyContext(string $companyId, int $year, int $month): array
@@ -155,7 +177,7 @@ class MonthLedger
             $day = [
                 'date' => $key, 'dayName' => self::DAY_NAMES[$dow], 'recordId' => $rec?->id,
                 'status' => null, 'statusLabel' => null, 'source' => null, 'counted' => true,
-                'holidayName' => $cal['holidayName'], 'paid' => null, 'fraction' => 0.0, 'earning' => null,
+                'holidayName' => $cal['holidayName'], 'holidayType' => $cal['holidayType'] ?? null, 'expectedStatus' => null, 'paid' => null, 'fraction' => 0.0, 'earning' => null,
                 'isLate' => (bool) ($rec?->is_late ?? false), 'lateMinutes' => (int) ($rec?->late_minutes ?? 0),
                 'lateNo' => null, 'lateConverted' => false, 'override' => (bool) ($rec?->status_override ?? false),
                 'checkInAt' => $rec?->check_in_at ? Tz::iso(CarbonImmutable::parse($rec->check_in_at, 'UTC')) : null,
@@ -172,6 +194,11 @@ class MonthLedger
             if ($beforeJoin || $afterExit || $future) {
                 $day['counted'] = false;
                 $day['source'] = $beforeJoin ? 'before_joining' : ($afterExit ? 'after_exit' : 'future');
+                if (! $beforeJoin && ! $afterExit) {
+                    // What the day will be without a punch (calendar day off / approved leave); null = a working day.
+                    $expected = $this->resolveStatus(null, $cal, $leaveByDate[$key] ?? null)[0];
+                    $day['expectedStatus'] = $expected === 'A' ? null : $expected;
+                }
                 $counts['notCountedDays']++;
                 $days[] = $day;
 
