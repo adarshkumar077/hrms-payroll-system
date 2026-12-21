@@ -21,7 +21,8 @@ String humanize(String key) {
       : '${spaced[0].toUpperCase()}${spaced.substring(1)}';
 }
 
-String formatCell(String column, Object? v) {
+String formatCell(String column, Object? v, {String? type}) {
+  if (type == 'money') return v is num ? inr(v) : (v == null ? '—' : '$v');
   if (v == null) {
     // Missing money is a dash, never ₹0.
     return RegExp(_moneyColumn, caseSensitive: false).hasMatch(column) ? '—' : '';
@@ -257,11 +258,22 @@ class ReportTable extends StatelessWidget {
             headingRowHeight: 40,
             dataRowMinHeight: 36,
             dataRowMaxHeight: 48,
-            columns: [for (final c in cols) DataColumn(label: Text(humanize(c)))],
+            columns: [
+              for (final c in cols)
+                DataColumn(label: Text(data.columnLabels.containsKey(c) ? data.labelFor(c) : humanize(c))),
+            ],
             rows: [
               for (final r in rows.take(limit))
                 DataRow(cells: [
-                  for (final c in cols) DataCell(Text(formatCell(c, r[c]))),
+                  for (final c in cols) DataCell(Text(formatCell(c, r[c], type: data.columnTypes[c]))),
+                ]),
+              if (data.totals != null)
+                DataRow(cells: [
+                  for (var i = 0; i < cols.length; i++)
+                    DataCell(Text(
+                      i == 0 && data.totals![cols[i]] == null ? 'TOTAL' : (data.totals!.containsKey(cols[i]) ? formatCell(cols[i], data.totals![cols[i]], type: data.columnTypes[cols[i]]) : ''),
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    )),
                 ]),
             ],
           ),

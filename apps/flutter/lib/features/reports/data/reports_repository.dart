@@ -45,12 +45,25 @@ const reportCatalog = <ReportDef>[
 ];
 
 class ReportData {
-  const ReportData({required this.rows, this.note, this.title});
+  const ReportData({required this.rows, this.note, this.title, this.columnLabels = const {}, this.columnOrder = const [], this.columnTypes = const {}, this.totals});
+
+  /// Server column type per key: text / number / money / date.
+  final Map<String, String> columnTypes;
   final List<Map<String, dynamic>> rows;
   final String? note;
   final String? title;
 
+  /// Server-declared columns (`columns: [{key,label,type}]`), when the report provides them.
+  final Map<String, String> columnLabels;
+  final List<String> columnOrder;
+
+  /// Server totals row (`totals: {key: value|null}`), shown under the table.
+  final Map<String, dynamic>? totals;
+
+  String labelFor(String key) => columnLabels[key] ?? key;
+
   List<String> get columns {
+    if (columnOrder.isNotEmpty) return columnOrder;
     final cols = <String>[];
     for (final r in rows.take(50)) {
       for (final k in r.keys) {
@@ -79,11 +92,19 @@ class ReportData {
     return const ReportData(rows: []);
   }
 
-  factory ReportData.fromJson(Map<String, dynamic> j) => ReportData(
-        rows: asMapList(j['rows']),
-        note: j['note'] as String?,
-        title: j['title'] as String?,
-      );
+  factory ReportData.fromJson(Map<String, dynamic> j) {
+    final defs = j['columns'] is List ? asMapList(j['columns']) : const <Map<String, dynamic>>[];
+    final notes = j['notes'] is List ? (j['notes'] as List).whereType<String>().join('  ·  ') : null;
+    return ReportData(
+      rows: asMapList(j['rows']),
+      note: (j['note'] as String?) ?? (notes == null || notes.isEmpty ? null : notes),
+      title: j['title'] as String?,
+      columnOrder: [for (final c in defs) if (c['key'] is String) c['key'] as String],
+      columnLabels: {for (final c in defs) if (c['key'] is String) c['key'] as String: (c['label'] ?? c['key']).toString()},
+      columnTypes: {for (final c in defs) if (c['key'] is String) c['key'] as String: (c['type'] ?? 'text').toString()},
+      totals: j['totals'] is Map ? (j['totals'] as Map).cast<String, dynamic>() : null,
+    );
+  }
 }
 
 /// Attendance & payroll report kinds served by `reports/attendance/{kind}`.
