@@ -707,6 +707,26 @@ class PayrollService
         }
         $year = $run->year;
         $month = $run->month;
+
+        // Never lock a stale run: every ledger-based line must still equal today's attendance ledger.
+        $stale = [];
+        $ledgerIds = $run->lines->filter(fn ($l) => is_array($l->statutory_json ?? null) && isset($l->statutory_json['ledger']))->pluck('employee_id')->all();
+        if ($ledgerIds) {
+            $now = [];
+            foreach (app(MonthLedger::class)->forCompany($user->companyId, $year, $month, $ledgerIds) as $l) {
+                $now[$l['employee']['id']] = $l;
+            }
+            foreach ($run->lines as $line) {
+                $l = $now[$line->employee_id] ?? null;
+                if ($l && $l['netPayable'] !== null && ! Money::round2($l['netPayable'])->isEqualTo(Money::round2($line->net_pay))) {
+                    $stale[] = $l['employee']['code'];
+                }
+            }
+        }
+        if ($stale) {
+            throw self::badRequest('Attendance changed after this payroll was generated ('.implode(', ', $stale).'). Regenerate payroll before approving.');
+        }
+
         $interestRate = $this->setting($user->companyId, 'esd.interest_rate_annual', 0);
 
         DB::transaction(function () use ($run, $user, $year, $month, $interestRate) {

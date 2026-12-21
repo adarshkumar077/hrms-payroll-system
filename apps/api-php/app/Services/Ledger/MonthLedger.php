@@ -400,6 +400,13 @@ class MonthLedger
 
         $base = Money::round2(Money::div(Money::mul($gross, $paidDays), $ctx['days']));
 
+        // After approval the run settles reimbursements, loan EMIs, damage charges and the security
+        // deposit (they stop being "pending"), so for an approved/locked month take those amounts
+        // from the approved payslip. Attendance-based pay is frozen by the payroll lock anyway.
+        $settled = $this->settledItems($emp->id, $ctx);
+        $settledAmt = fn (string $code) => $settled === null ? null
+            : Money::sumBy(array_filter($settled, fn ($i) => ($i['code'] ?? null) === $code), fn ($i) => $i['amount'] ?? 0);
+
         // Incentive
         $r = $ctx['incentive'];
         $reasons = [];
@@ -438,7 +445,7 @@ class MonthLedger
                 $extra[] = ['code' => 'CUSTOM_EARN', 'name' => $c['name'] ?? 'Allowance', 'amount' => Money::toNumber(Money::round2(Js::m($amt)))];
             }
         }
-        $reimb = Money::sum(DB::table('reimbursement_claims')->where('employee_id', $emp->id)->where('status', 'APPROVED')
+        $reimb = $settledAmt('REIMB') ?? Money::sum(DB::table('reimbursement_claims')->where('employee_id', $emp->id)->where('status', 'APPROVED')
             ->whereNull('paid_in_payroll_id')->pluck('amount')->all());
         if ($reimb->isGreaterThan(0)) {
             $extra[] = ['code' => 'REIMB', 'name' => 'Reimbursement', 'amount' => Money::toNumber($reimb)];
@@ -462,7 +469,7 @@ class MonthLedger
                 $tds = Money::round2(Money::percentOf($tdsBase, $ctx['tdsPercent']));
             }
         }
-        $esd = Money::money(PayrollCalculator::calcEsdForMonth($d['esd'])['amount']);
+        $esd = $settledAmt('ESD') ?? Money::money(PayrollCalculator::calcEsdForMonth($d['esd'])['amount']);
         [$esi, $pt] = $this->esiPt($emp, $cfg, $gross, Money::add($base, $incentive, $extraTaxable), $ctx);
 
         $other = [];
@@ -472,13 +479,13 @@ class MonthLedger
                 $other[] = ['code' => 'CUSTOM', 'name' => $c['name'] ?? 'Deduction', 'amount' => Money::toNumber(Money::round2(Js::m($amt)))];
             }
         }
-        $emi = Money::sum(DB::table('loan_emi_schedules as s')->join('loan_advances as la', 'la.id', '=', 's.loan_advance_id')
+        $emi = $settledAmt('LOAN_EMI') ?? Money::sum(DB::table('loan_emi_schedules as s')->join('loan_advances as la', 'la.id', '=', 's.loan_advance_id')
             ->where('la.employee_id', $emp->id)->where('la.status', 'ACTIVE')
             ->where('s.due_year', $ctx['year'])->where('s.due_month', $ctx['month'])->whereNull('s.paid_at')->pluck('s.amount')->all());
         if ($emi->isGreaterThan(0)) {
             $other[] = ['code' => 'LOAN_EMI', 'name' => 'Loan/Advance EMI', 'amount' => Money::toNumber($emi)];
         }
-        $damage = Money::sum(DB::table('asset_damage_charges')->where('employee_id', $emp->id)->where('status', 'PENDING')->pluck('amount')->all());
+        $damage = $settledAmt('ASSET_DAMAGE') ?? Money::sum(DB::table('asset_damage_charges')->where('employee_id', $emp->id)->where('status', 'PENDING')->pluck('amount')->all());
         if ($damage->isGreaterThan(0)) {
             $other[] = ['code' => 'ASSET_DAMAGE', 'name' => 'Asset Damage', 'amount' => Money::toNumber($damage)];
         }
@@ -508,6 +515,21 @@ class MonthLedger
             'totalDeductions' => $n($totalDed),
             'netPayable' => $n($net),
         ];
+    }
+
+    /** Earning + deduction items of this employee's line in an APPROVED/LOCKED run for the month, else null. */
+    private function settledItems(string $employeeId, array $ctx): ?array
+    {
+        $line = DB::table('payroll_lines as l')->join('payroll_runs as r', 'r.id', '=', 'l.payroll_run_id')
+            ->where('r.company_id', $ctx['companyId'])->where('r.year', $ctx['year'])->where('r.month', $ctx['month'])
+            ->whereIn('r.status', ['APPROVED', 'LOCKED'])->where('l.employee_id', $employeeId)
+            ->first(['l.earnings_json', 'l.deductions_json']);
+        if (! $line) {
+            return null;
+        }
+        $items = fn ($j) => is_array($v = is_string($j) ? json_decode($j, true) : $j) ? $v : [];
+
+        return array_merge($items($line->earnings_json), $items($line->deductions_json));
     }
 
     /** ESI / PT stay on the statutory engine (0 for current staff). @return array{0:\Brick\Math\BigDecimal,1:\Brick\Math\BigDecimal} */

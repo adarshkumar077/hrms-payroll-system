@@ -288,4 +288,37 @@ class MonthLedgerTest extends TestCase
         $this->assertCount(2, $all->json('employees'));
         $this->getJson('/api/v1/attendance/ledger?year=2027&month=13', $this->authHeaders($hr, ['HR']))->assertStatus(400);
     }
+
+    public function test_approve_refuses_a_run_that_attendance_has_changed_since(): void
+    {
+        $e = $this->emp(25000);
+        $this->presentAll($e);
+        $sa = new AuthUser('sa', $this->co->id, null, null, 'SA', ['SUPER_ADMIN'], null, [], false, 'ACTIVE');
+        $svc = app(PayrollService::class);
+        $run = $svc->generate($sa, 2027, 3);
+        AttendanceRecord::where('employee_id', $e->id)->where('date', '2027-03-02')->update(['status' => 'A', 'status_override' => true]);
+        try {
+            $svc->approve($sa, $run->id);
+            $this->fail('stale run approved');
+        } catch (\App\Exceptions\ApiException $ex) {
+            $this->assertStringContainsString('Regenerate payroll before approving', $ex->getMessage());
+        }
+        $run = $svc->generate($sa, 2027, 3);
+        $this->assertSame('LOCKED', $svc->approve($sa, $run->id)->status);
+    }
+
+    public function test_ledger_still_equals_payslip_after_approval_settles_reimbursements(): void
+    {
+        $e = $this->emp(25000, ['esd' => ['enabled' => true, 'amount' => 500, 'type' => 'monthly', 'totalAmount' => 500, 'deductedToDate' => 0]]);
+        $this->presentAll($e);
+        \App\Models\ReimbursementClaim::create(['company_id' => $this->co->id, 'employee_id' => $e->id, 'category' => 'Travel', 'amount' => 1200, 'status' => 'APPROVED']);
+        $sa = new AuthUser('sa', $this->co->id, null, null, 'SA', ['SUPER_ADMIN'], null, [], false, 'ACTIVE');
+        $svc = app(PayrollService::class);
+        $run = $svc->approve($sa, $svc->generate($sa, 2027, 3)->id);
+        $line = $run->lines->firstWhere('employee_id', $e->id);
+        $l = $this->ledger($e);
+        $this->assertEquals(1200, collect($l['earnings']['extra'])->firstWhere('code', 'REIMB')['amount']);
+        $this->assertEquals(500, $l['deductions']['esd']);
+        $this->assertEquals($line->net_pay->toFloat(), $l['netPayable']);
+    }
 }
