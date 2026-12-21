@@ -82,7 +82,9 @@ class LeaveApprovalChainTest extends TestCase
     public function test_seeded_types(): void
     {
         $types = $this->getJson('/api/v1/leave/types', $this->authHeaders($this->applicantU))->assertOk()->json();
-        $this->assertSame(['CL', 'SL', 'EL', 'CO', 'OTHER'], array_column($types, 'code'));
+        // Rules §5: the earned bucket is PL; LWP is the unpaid (ULOB) type.
+        $this->assertSame(['CL', 'SL', 'PL', 'CO', 'LWP', 'OTHER'], array_column($types, 'code'));
+        $this->assertFalse(collect($types)->firstWhere('code', 'LWP')['isPaid']);
         $this->assertTrue($types[1]['requiresAttachment']);
         $this->postJson('/api/v1/leave/types/seed', [], $this->authHeaders($this->hrU))->assertCreated();
         $this->postJson('/api/v1/leave/types/seed', [], $this->authHeaders($this->applicantU))->assertForbidden();
@@ -177,8 +179,13 @@ class LeaveApprovalChainTest extends TestCase
         $h = $this->authHeaders($this->hrU);
         $this->postJson("/api/v1/leave/approvals/{$done['id']}/review", ['status' => 'APPROVED'], $h);
         $this->postJson("/api/v1/leave/approvals/{$done['id']}/review", ['status' => 'APPROVED'], $h);
+        // An approved leave that has not started can be withdrawn: the balance is refunded.
+        $this->assertSame(1.0, $this->used());
         $this->putJson("/api/v1/me/leave/applications/{$done['id']}/withdraw", [], $this->authHeaders($this->applicantU))
-            ->assertStatus(400)->assertJsonPath('message', 'Only pending applications can be withdrawn');
+            ->assertOk()->assertJsonPath('status', 'WITHDRAWN');
+        $this->assertSame(0.0, $this->used());
+        $this->putJson("/api/v1/me/leave/applications/{$done['id']}/withdraw", [], $this->authHeaders($this->applicantU))
+            ->assertStatus(400)->assertJsonPath('message', 'Only pending or not-yet-started approved applications can be withdrawn');
     }
 
     public function test_apply_rules(): void
@@ -214,10 +221,10 @@ class LeaveApprovalChainTest extends TestCase
     public function test_earned_leave_is_locked_during_probation(): void
     {
         $h = $this->authHeaders($this->applicantU);
-        $el = collect($this->getJson('/api/v1/leave/types', $h)->json())->firstWhere('code', 'EL')['id'];
+        $el = collect($this->getJson('/api/v1/leave/types', $h)->json())->firstWhere('code', 'PL')['id'];
         $this->applicant->update(['joined_at' => now('UTC')->subMonths(2)]);
         $this->postJson('/api/v1/me/leave/apply', ['leaveTypeId' => $el] + $this->dates(), $h)
-            ->assertStatus(400)->assertJsonPath('message', 'Paid Leave (PL) is locked until 7 months of service (currently 2/7).');
+            ->assertStatus(400)->assertJsonPath('message', 'Paid Leave (PL) is locked until 6 months of service (currently 2/6).');
     }
 
     public function test_idor_and_cross_company(): void
@@ -251,12 +258,12 @@ class LeaveApprovalChainTest extends TestCase
     {
         $hr = $this->authHeaders($this->hrU);
         $bal = $this->getJson("/api/v1/employees/{$this->applicant->id}/leave/balances?year=2027", $hr)->assertOk()->json();
-        $this->assertCount(5, $bal);
+        $this->assertCount(6, $bal);
         $cl = collect($bal)->firstWhere('leaveType.code', 'CL');
         $this->assertSame(5, $cl['available']);
         $this->getJson('/api/v1/employees/nope/leave/balances', $hr)->assertNotFound()->assertJsonPath('message', 'Employee not found');
         $this->getJson("/api/v1/employees/{$this->applicant->id}/leave/balances", $this->authHeaders($this->applicantU))->assertForbidden();
-        $this->assertCount(5, $this->getJson('/api/v1/me/leave/balances?year=2027', $this->authHeaders($this->applicantU))->assertOk()->json());
+        $this->assertCount(6, $this->getJson('/api/v1/me/leave/balances?year=2027', $this->authHeaders($this->applicantU))->assertOk()->json());
 
         $year = (int) now('Asia/Kolkata')->year;
         $adj = $this->postJson('/api/v1/leave/adjust', ['employeeId' => $this->applicant->id, 'leaveTypeId' => $this->clId, 'days' => 2.5, 'note' => 'bonus'], $hr)->assertCreated()->json();
@@ -290,7 +297,7 @@ class LeaveApprovalChainTest extends TestCase
     public function test_carry_forward_moves_unused_el(): void
     {
         $hr = $this->authHeaders($this->hrU);
-        $el = collect($this->getJson('/api/v1/leave/types', $hr)->json())->firstWhere('code', 'EL')['id'];
+        $el = collect($this->getJson('/api/v1/leave/types', $hr)->json())->firstWhere('code', 'PL')['id'];
         LeaveBalance::create(['company_id' => $this->co->id, 'employee_id' => $this->applicant->id, 'leave_type_id' => $el, 'year' => 2026, 'opening' => 20]);
         $cf = $this->postJson('/api/v1/leave/carry-forward/run?fromYear=2026', [], $hr)->assertCreated()->json();
         $this->assertSame(1, $cf['moved']);

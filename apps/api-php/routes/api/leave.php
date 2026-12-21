@@ -29,5 +29,6 @@ Route::middleware('auth.jwt')->group(function () {
         Route::post('leave/carry-forward/run', [LeaveController::class, 'runCarry']);
         Route::post('leave/adjust', [LeaveController::class, 'adjust']);
         Route::post('leave/encash/{employeeId}', [LeaveController::class, 'encash']);
+        Route::post('leave/applications/{id}/cancel', [LeaveController::class, 'hrCancel']);
     });
 });

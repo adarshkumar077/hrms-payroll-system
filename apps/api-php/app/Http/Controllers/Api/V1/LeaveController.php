@@ -66,6 +66,17 @@ class LeaveController extends Controller
         return $this->respond($this->leave->cancel(AuthUser::of($request), $id));
     }
 
+    /** HR / SA cancel of a pending or approved leave. Body: {comment?: string}. */
+    public function hrCancel(Request $request, string $id)
+    {
+        $comment = $request->input('comment');
+        if ($comment !== null && ! is_string($comment)) {
+            throw new ApiException(400, 'comment must be a string');
+        }
+
+        return $this->respond($this->leave->hrCancel(AuthUser::of($request), $id, $comment), 201);
+    }
+
     public function queue(Request $request)
     {
         return $this->respond($this->leave->approvalQueue(AuthUser::of($request)));

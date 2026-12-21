@@ -308,7 +308,11 @@ final class EmployeeService
     private function ensureDefaultLeaveBalances(string $companyId, string $employeeId): void
     {
         $year = (int) now('UTC')->format('Y');
-        $defs = [['CL', 'Casual Leave', 1], ['SL', 'Sick Leave', 2], ['EL', 'Earned Leave', 3], ['CO', 'Comp Off', 4], ['OTHER', 'Other', 99]];
+        // Legacy EL is the PL bucket (rules §5): rename in place, keep balances.
+        if (! LeaveType::where('company_id', $companyId)->where('code', 'PL')->exists()) {
+            LeaveType::where('company_id', $companyId)->where('code', 'EL')->update(['code' => 'PL', 'name' => 'Paid Leave']);
+        }
+        $defs = [['CL', 'Casual Leave', 1], ['SL', 'Sick Leave', 2], ['PL', 'Paid Leave', 3], ['CO', 'Comp Off', 4], ['OTHER', 'Other', 99]];
         foreach ($defs as [$code, $name, $sort]) {
             $type = LeaveType::firstOrCreate(
                 ['company_id' => $companyId, 'code' => $code],

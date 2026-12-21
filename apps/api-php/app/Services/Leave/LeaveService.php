@@ -25,7 +25,49 @@ class LeaveService
 {
     private const EMP_BRIEF = ['id', 'employee_code', 'first_name', 'last_name', 'department'];
 
-    public function __construct(private readonly LeaveWorkflow $workflow = new LeaveWorkflow) {}
+    /** Earned / paid-leave bucket: PL, plus legacy EL / EARNED codes (rules §5). */
+    public const EARNED_CODES = ['PL', 'EL', 'EARNED'];
+
+    public function __construct(
+        private readonly LeaveWorkflow $workflow = new LeaveWorkflow,
+        private readonly LeaveAttendanceSync $attendanceSync = new LeaveAttendanceSync,
+    ) {}
+
+    public static function isEarnedCode(?string $code): bool
+    {
+        return in_array(strtoupper((string) $code), self::EARNED_CODES, true);
+    }
+
+    /** Completed months of service on the company clock (a month counts once its day is reached). */
+    public static function completedMonths(DateTimeInterface $joinedAt, DateTimeInterface $asOf): int
+    {
+        $j = Tz::ist($joinedAt);
+        $n = Tz::ist($asOf);
+        $months = ($n->year - $j->year) * 12 + ($n->month - $j->month);
+        if ($n->day < $j->day) {
+            $months--;
+        }
+
+        return max(0, $months);
+    }
+
+    private function probationMonths(string $companyId): int
+    {
+        return (int) $this->setting($companyId, 'leave.probation_months', 6);
+    }
+
+    /** The company's PL type (legacy EL renamed to PL by ensureDefaultTypes). */
+    private function earnedType(string $companyId): LeaveType
+    {
+        $t = LeaveType::where('company_id', $companyId)->whereIn('code', self::EARNED_CODES)
+            ->orderByRaw("CASE code WHEN 'PL' THEN 0 ELSE 1 END")->first();
+        if (! $t) {
+            $this->ensureDefaultTypes($companyId);
+            $t = LeaveType::where('company_id', $companyId)->where('code', 'PL')->firstOrFail();
+        }
+
+        return $t;
+    }
 
     private function setting(string $companyId, string $key, mixed $fallback): mixed
     {
@@ -62,11 +104,16 @@ class LeaveService
     /** @return \Illuminate\Support\Collection<int,LeaveType> */
     public function ensureDefaultTypes(string $companyId)
     {
+        // Legacy EL becomes PL in place (same id: balances and history are kept).
+        if (! LeaveType::where('company_id', $companyId)->where('code', 'PL')->exists()) {
+            LeaveType::where('company_id', $companyId)->where('code', 'EL')->update(['code' => 'PL', 'name' => 'Paid Leave']);
+        }
         $defs = [
             ['CL', 'Casual Leave', 1, []],
             ['SL', 'Sick Leave', 2, ['requires_attachment' => true]],
-            ['EL', 'Earned Leave', 3, []],
+            ['PL', 'Paid Leave', 3, []],
             ['CO', 'Comp Off', 4, ['is_paid' => true]],
+            ['LWP', 'Leave Without Pay (ULOB)', 5, ['is_paid' => false]],
             ['OTHER', 'Other', 99, ['requires_approval' => true]],
         ];
         foreach ($defs as [$code, $name, $sort, $o]) {
@@ -163,59 +210,80 @@ class LeaveService
         return $this->balancesForEmployee($user->companyId, $user->employeeId, $year);
     }
 
-    /** Accrual: 0 for first N probation months, credit at the end, then +monthly. */
+    /**
+     * PL accrual for the month of $asOf (rules §5): nothing during the first N (6) completed months
+     * of service; the first eligible month credits 6 PL, every later month +1. Idempotent: one
+     * ACCRUAL per employee per month (leave_ledger.period, unique), so the scheduler and
+     * POST /leave/accrual/run can both run safely.
+     */
     public function runMonthlyAccrual(string $companyId, ?DateTimeInterface $asOf = null): array
     {
         $asOf = $asOf ? CarbonImmutable::instance($asOf) : CarbonImmutable::now('UTC');
-        $probationMonths = $this->setting($companyId, 'leave.probation_months', 7);
+        $probationMonths = $this->probationMonths($companyId);
         $creditAtEnd = $this->setting($companyId, 'leave.credit_at_probation_end', 6);
         $monthlyAfter = $this->setting($companyId, 'leave.monthly_credit_after', 1);
 
-        if (! LeaveType::where('company_id', $companyId)->where('code', 'EL')->exists()) {
-            $this->ensureDefaultTypes($companyId);
-        }
-        $earned = LeaveType::where('company_id', $companyId)->where('code', 'EL')->firstOrFail();
-
+        $earned = $this->earnedType($companyId);
         $employees = Employee::where('company_id', $companyId)->where('is_active', true)->get();
         $local = Tz::ist($asOf);
         $year = $local->year;
+        $period = $local->format('Y-m');
+        $monthStart = CarbonImmutable::create($local->year, $local->month, 1, 0, 0, 0, Tz::business())->utc();
+        $monthEnd = $monthStart->setTimezone(Tz::business())->addMonthNoOverflow()->utc();
         $results = [];
 
         foreach ($employees as $emp) {
             if (! $emp->joined_at) {
                 continue;
             }
-            $joined = Tz::ist($emp->joined_at);
-            $months = ($local->year - $joined->year) * 12 + ($local->month - $joined->month);
-
+            $months = self::completedMonths($emp->joined_at, $asOf);
             if ($months < $probationMonths) {
-                $credit = 0;
-                $note = 'Probation month '.($months + 1).'/'.$probationMonths.' — no accrual';
-            } elseif ($months === $probationMonths) {
-                $credit = $creditAtEnd;
-                $note = 'Probation complete — credited '.$creditAtEnd.' days';
-            } else {
-                $credit = $monthlyAfter;
-                $note = 'Monthly accrual +'.$monthlyAfter;
-            }
-
-            if ($credit <= 0) {
-                $results[] = ['employeeId' => $emp->id, 'credit' => 0, 'note' => $note];
+                $results[] = ['employeeId' => $emp->id, 'credit' => 0, 'period' => $period,
+                    'note' => 'Probation month '.($months + 1).'/'.$probationMonths.' — no accrual'];
 
                 continue;
             }
 
-            $updated = DB::transaction(function () use ($companyId, $emp, $earned, $year, $credit, $note) {
-                $bal = $this->getOrCreateBalance($companyId, $emp->id, $earned->id, $year);
-                $next = $this->bump($bal, 'accrued', $credit);
-                $this->ledger_($companyId, $emp->id, $earned->id, 'ACCRUAL', $credit, self::available($next), $note);
+            $accruals = LeaveLedgerEntry::where('employee_id', $emp->id)->where('leave_type_id', $earned->id)->where('entry_type', 'ACCRUAL');
+            $already = (clone $accruals)->where(fn ($q) => $q->where('period', $period)
+                ->orWhere(fn ($l) => $l->whereNull('period')->where('created_at', '>=', $monthStart)->where('created_at', '<', $monthEnd)))
+                ->exists();
+            if ($already) {
+                $results[] = ['employeeId' => $emp->id, 'credit' => 0, 'period' => $period, 'note' => "Already credited for {$period}", 'skipped' => true];
 
-                return $next;
-            });
-            $results[] = ['employeeId' => $emp->id, 'credit' => $credit, 'note' => $note, 'balance' => self::available($updated)];
+                continue;
+            }
+            $first = ! (clone $accruals)->where('days', '>', 0)->exists();
+            $credit = $first ? $creditAtEnd : $monthlyAfter;
+            $note = $first ? "Probation complete — credited {$creditAtEnd} PL" : "Monthly accrual +{$monthlyAfter} PL";
+            if ($credit <= 0) {
+                $results[] = ['employeeId' => $emp->id, 'credit' => 0, 'period' => $period, 'note' => $note];
+
+                continue;
+            }
+
+            try {
+                $updated = DB::transaction(function () use ($companyId, $emp, $earned, $year, $credit, $note, $period) {
+                    $bal = $this->getOrCreateBalance($companyId, $emp->id, $earned->id, $year);
+                    $next = $this->bump($bal, 'accrued', $credit);
+                    LeaveLedgerEntry::create([
+                        'company_id' => $companyId, 'employee_id' => $emp->id, 'leave_type_id' => $earned->id,
+                        'entry_type' => 'ACCRUAL', 'days' => $credit, 'balance_after' => self::available($next),
+                        'note' => "{$note} ({$period})", 'period' => $period,
+                    ]);
+
+                    return $next;
+                });
+            } catch (\Illuminate\Database\UniqueConstraintViolationException) {
+                // a concurrent run credited this month first
+                $results[] = ['employeeId' => $emp->id, 'credit' => 0, 'period' => $period, 'note' => "Already credited for {$period}", 'skipped' => true];
+
+                continue;
+            }
+            $results[] = ['employeeId' => $emp->id, 'credit' => $credit, 'period' => $period, 'note' => $note, 'balance' => self::available($updated)];
         }
 
-        return ['asOf' => $asOf, 'results' => $results];
+        return ['asOf' => $asOf, 'period' => $period, 'results' => $results];
     }
 
     public function runCarryForward(string $companyId, int $fromYear): array
@@ -225,9 +293,10 @@ class LeaveService
             return ['message' => 'Carry-forward disabled', 'moved' => 0];
         }
         $maxCf = $this->setting($companyId, 'leave.carry_forward_max', 12);
-        $el = LeaveType::where('company_id', $companyId)->where('code', 'EL')->first();
+        $el = LeaveType::where('company_id', $companyId)->whereIn('code', self::EARNED_CODES)
+            ->orderByRaw("CASE code WHEN 'PL' THEN 0 ELSE 1 END")->first();
         if (! $el) {
-            return ['message' => 'EL type missing', 'moved' => 0];
+            return ['message' => 'PL type missing', 'moved' => 0];
         }
 
         $balances = LeaveBalance::where('company_id', $companyId)->where('leave_type_id', $el->id)->where('year', $fromYear)->get();
@@ -267,19 +336,10 @@ class LeaveService
             throw new ApiException(400, 'Please describe the leave type (Other)');
         }
 
-        if (in_array(strtoupper($leaveType->code), ['PL', 'EL', 'EARNED'], true)) {
+        if (self::isEarnedCode($leaveType->code)) {
             $joinedAt = Employee::where('id', $user->employeeId)->value('joined_at');
-            $now = Tz::ist(now('UTC'));
-            $months = 0;
-            if ($joinedAt) {
-                $j = Tz::ist(CarbonImmutable::parse($joinedAt, 'UTC'));
-                $months = ($now->year - $j->year) * 12 + ($now->month - $j->month);
-                if ($now->day < $j->day) {
-                    $months -= 1;
-                }
-                $months = max(0, $months);
-            }
-            $probationMonths = $this->setting($user->companyId, 'leave.probation_months', 7);
+            $months = $joinedAt ? self::completedMonths(CarbonImmutable::parse($joinedAt, 'UTC'), now('UTC')) : 0;
+            $probationMonths = $this->probationMonths($user->companyId);
             if ($months < $probationMonths) {
                 throw new ApiException(400, "Paid Leave (PL) is locked until {$probationMonths} months of service (currently {$months}/{$probationMonths}).");
             }
@@ -297,9 +357,14 @@ class LeaveService
             throw new ApiException(400, "Max {$leaveType->max_days_per_request} days allowed");
         }
 
+        if (self::isEarnedCode($leaveType->code)) {
+            $this->assertPlMonthlyCap($user->companyId, $user->employeeId, $from, $to, $isHalf, ['PENDING', 'APPROVED']);
+        }
+        LeaveAttendanceSync::assertMonthsOpen($user->companyId, $from->format('Y-m-d'), $to->format('Y-m-d'));
+
         $year = $from->year;
         $bal = $this->getOrCreateBalance($user->companyId, $user->employeeId, $leaveType->id, $year);
-        if ($leaveType->code !== 'OTHER' && $leaveType->code !== 'CO' && self::available($bal) < $days) {
+        if ($leaveType->code !== 'OTHER' && $leaveType->code !== 'CO' && $leaveType->is_paid && self::available($bal) < $days) {
             throw new ApiException(400, 'Insufficient balance ('.AttendanceFormat::jsNum(self::available($bal)).' available, '.AttendanceFormat::jsNum($days).' requested)');
         }
 
@@ -383,13 +448,63 @@ class LeaveService
         }
     }
 
+    /**
+     * At most `leave.pl_max_per_month` (1) PL day per calendar month (rules §5), counting the
+     * employee's other PL applications in $statuses plus this request.
+     */
+    private function assertPlMonthlyCap(string $companyId, string $employeeId, CarbonImmutable $from, CarbonImmutable $to, bool $isHalf, array $statuses, ?string $excludeId = null): void
+    {
+        $cap = (float) $this->setting($companyId, 'leave.pl_max_per_month', 1);
+        $perMonth = [];
+        $add = function (CarbonImmutable $f, CarbonImmutable $t, bool $half) use (&$perMonth) {
+            for ($d = $f; $d->lessThanOrEqualTo($t); $d = $d->addDay()) {
+                $perMonth[$d->format('Y-m')] = ($perMonth[$d->format('Y-m')] ?? 0) + ($half ? 0.5 : 1);
+            }
+        };
+        $add($from, $to, $isHalf);
+        $mine = array_keys($perMonth);
+
+        $typeIds = LeaveType::where('company_id', $companyId)->whereIn('code', self::EARNED_CODES)->pluck('id')->all();
+        $others = LeaveApplication::where('employee_id', $employeeId)->whereIn('leave_type_id', $typeIds)->whereIn('status', $statuses)
+            ->where('from_date', '<=', $to->endOfMonth()->format('Y-m-d'))->where('to_date', '>=', $from->startOfMonth()->format('Y-m-d'))
+            ->when($excludeId, fn ($q) => $q->where('id', '!=', $excludeId))->get();
+        foreach ($others as $o) {
+            $add(Tz::dateOnly($o->from_date), Tz::dateOnly($o->to_date), (bool) $o->is_half_day);
+        }
+        foreach ($mine as $ym) {
+            if ($perMonth[$ym] > $cap) {
+                $label = CarbonImmutable::parse($ym.'-01', 'UTC')->format('F Y');
+                throw new ApiException(400, 'Only '.AttendanceFormat::jsNum($cap).' Paid Leave (PL) day can be taken per calendar month ('.$label.' would have '.AttendanceFormat::jsNum($perMonth[$ym]).').');
+            }
+        }
+    }
+
+    /** Final approval: debit the balance (paid types) and write the PL / ULOB attendance rows. */
     private function debitOnApprove(string $applicationId, ?string $actorId): void
     {
         $app = LeaveApplication::findOrFail($applicationId);
-        $year = Tz::utc($app->from_date)->year;
-        $bal = $this->getOrCreateBalance($app->company_id, $app->employee_id, $app->leave_type_id, $year);
-        $updated = $this->bump($bal, 'used', $app->days);
-        $this->ledger_($app->company_id, $app->employee_id, $app->leave_type_id, 'DEBIT', $app->days, self::available($updated), 'Leave approved', $actorId, $app->id);
+        $type = LeaveType::find($app->leave_type_id);
+        if (! $type || $type->is_paid) {
+            $year = Tz::utc($app->from_date)->year;
+            $bal = $this->getOrCreateBalance($app->company_id, $app->employee_id, $app->leave_type_id, $year);
+            $updated = $this->bump($bal, 'used', $app->days);
+            $this->ledger_($app->company_id, $app->employee_id, $app->leave_type_id, 'DEBIT', $app->days, self::available($updated), 'Leave approved', $actorId, $app->id);
+        }
+        $this->attendanceSync->write($app, $actorId);
+    }
+
+    /** Undo an approved leave: refund the balance and remove the attendance rows it wrote. */
+    private function reverseApproved(LeaveApplication $app, ?string $actorId, string $note): void
+    {
+        $type = LeaveType::find($app->leave_type_id);
+        $debited = LeaveLedgerEntry::where('application_id', $app->id)->where('entry_type', 'DEBIT')->exists();
+        if ($debited && (! $type || $type->is_paid)) {
+            $year = Tz::utc($app->from_date)->year;
+            $bal = $this->getOrCreateBalance($app->company_id, $app->employee_id, $app->leave_type_id, $year);
+            $updated = $this->bump($bal, 'used', -$app->days);
+            $this->ledger_($app->company_id, $app->employee_id, $app->leave_type_id, 'CREDIT', $app->days, self::available($updated), $note, $actorId, $app->id);
+        }
+        $this->attendanceSync->revert($app, $actorId);
     }
 
     public function myApplications(AuthUser $user): array
@@ -464,6 +579,14 @@ class LeaveService
             }
         }
 
+        if ($dto['status'] === 'APPROVED') {
+            LeaveAttendanceSync::assertMonthsOpen($app->company_id, Tz::dateKey($app->from_date), Tz::dateKey($app->to_date));
+            if (self::isEarnedCode($app->leaveType?->code)) {
+                $this->assertPlMonthlyCap($app->company_id, $app->employee_id, Tz::dateOnly($app->from_date), Tz::dateOnly($app->to_date),
+                    (bool) $app->is_half_day, ['APPROVED'], $app->id);
+            }
+        }
+
         $result = DB::transaction(function () use ($user, $id, $dto, $app, $current) {
             $current->update([
                 'status' => $dto['status'], 'comment' => $dto['comment'] ?? null, 'acted_at' => now('UTC'),
@@ -497,6 +620,10 @@ class LeaveService
         return $result;
     }
 
+    /**
+     * Employee withdraw: a pending application, or an approved one that has not started yet (its
+     * balance is refunded and its PL / ULOB attendance rows removed).
+     */
     public function cancel(AuthUser $user, string $id): array
     {
         if (! $user->employeeId) {
@@ -506,12 +633,51 @@ class LeaveService
         if (! $app) {
             throw new ApiException(404, 'Not Found');
         }
+        $today = Tz::ist(now('UTC'))->format('Y-m-d');
+        if ($app->status === 'APPROVED' && Tz::dateKey($app->from_date) > $today) {
+            LeaveAttendanceSync::assertMonthsOpen($app->company_id, Tz::dateKey($app->from_date), Tz::dateKey($app->to_date));
+            DB::transaction(function () use ($app, $user) {
+                $this->reverseApproved($app, $user->id, 'Leave withdrawn');
+                $app->update(['status' => 'WITHDRAWN']);
+            });
+            Audit::log($user->companyId, 'UPDATE', 'LeaveApplication', $app->id, $user->id, ['status' => 'WITHDRAWN', 'wasApproved' => true]);
+
+            return $app->refresh()->toApi();
+        }
         if ($app->status !== 'PENDING') {
-            throw new ApiException(400, 'Only pending applications can be withdrawn');
+            throw new ApiException(400, 'Only pending or not-yet-started approved applications can be withdrawn');
         }
         $app->update(['status' => 'WITHDRAWN']);
 
         return $app->refresh()->toApi();
+    }
+
+    /** HR / SA cancel of a pending or approved leave (approved: refund + remove its attendance rows). */
+    public function hrCancel(AuthUser $user, string $id, ?string $comment = null): array
+    {
+        if (! $user->hasRole('SUPER_ADMIN') && ! $user->hasRole('HR')) {
+            throw new ApiException(403, 'Forbidden');
+        }
+        $app = LeaveApplication::where('id', $id)->where('company_id', $user->companyId)->first();
+        if (! $app) {
+            throw new ApiException(404, 'Application not found');
+        }
+        if (! in_array($app->status, ['PENDING', 'APPROVED'], true)) {
+            throw new ApiException(400, 'Only pending or approved applications can be cancelled');
+        }
+        $wasApproved = $app->status === 'APPROVED';
+        if ($wasApproved) {
+            LeaveAttendanceSync::assertMonthsOpen($app->company_id, Tz::dateKey($app->from_date), Tz::dateKey($app->to_date));
+        }
+        DB::transaction(function () use ($app, $user, $wasApproved, $comment) {
+            if ($wasApproved) {
+                $this->reverseApproved($app, $user->id, $comment ? "Leave cancelled: {$comment}" : 'Leave cancelled by HR');
+            }
+            $app->update(['status' => 'CANCELLED']);
+        });
+        Audit::log($user->companyId, 'UPDATE', 'LeaveApplication', $app->id, $user->id, ['status' => 'CANCELLED', 'wasApproved' => $wasApproved]);
+
+        return $app->refresh()->load(['leaveType', 'steps' => fn ($q) => $q->orderBy('step_order')])->toApi();
     }
 
     public function calendar(string $companyId, string $from, string $to, ?string $employeeId, ?string $status, ?string $department, ?string $search): array

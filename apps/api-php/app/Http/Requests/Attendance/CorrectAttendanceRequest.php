@@ -9,10 +9,12 @@ class CorrectAttendanceRequest extends NestDtoRequest
     protected function schema(): array
     {
         return [
-            'status' => ['enum', 'values' => self::STATUSES],
-            'checkInAt' => ['date', 'optional' => true],
-            'checkOutAt' => ['date', 'optional' => true],
+            'status' => ['enum', 'optional' => true, 'values' => self::STATUSES],
+            // ISO date-time, or "HH:mm" on the record's date (company clock)
+            'checkInAt' => ['date', 'optional' => true, 'allowTime' => true],
+            'checkOutAt' => ['date', 'optional' => true, 'allowTime' => true],
             'correctionNote' => ['string', 'optional' => true],
+            'note' => ['string', 'optional' => true],
             'method' => ['enum', 'optional' => true, 'values' => MarkAttendanceRequest::METHODS],
             'overtimeMinutes' => ['number', 'optional' => true],
             'todaysEarnings' => ['number', 'optional' => true],

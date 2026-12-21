@@ -45,8 +45,27 @@ class AttendanceApiTest extends TestCase
         return $this->authHeaders($u);
     }
 
+    protected function tearDown(): void
+    {
+        \Carbon\Carbon::setTestNow();
+        \Carbon\CarbonImmutable::setTestNow();
+        parent::tearDown();
+    }
+
+    /** Freeze the server clock (employee punches use server time; a client punchedAt is ignored). */
+    private function at(string $iso): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse($iso));
+        \Carbon\CarbonImmutable::setTestNow(\Carbon\CarbonImmutable::parse($iso));
+    }
+
     private function punch(array $extra = [], ?User $u = null)
     {
+        if (isset($extra['punchedAt'])) {
+            $this->at($extra['punchedAt']);
+            unset($extra['punchedAt']);
+        }
+
         return $this->postJson('/api/v1/me/attendance/mark', $extra + [
             'method' => 'SELFIE', 'selfieUrl' => 'data:image/jpeg;base64,'.self::JPEG,
             'latitude' => 19.1, 'longitude' => 72.8, 'address' => 'Borivali West, Mumbai, MH',
@@ -69,7 +88,9 @@ class AttendanceApiTest extends TestCase
         $this->assertStringContainsString('/api/v1/storage/object?key=', $in['record']['checkInSelfieUrl']);
         $this->assertSame(19.1, $in['record']['checkInLatitude']);
         $this->assertNull($in['counter']);
-        $this->assertSame(['enabled' => true, 'amount' => 0, 'maxLateMarks' => 0, 'currentLateMarks' => 0, 'eligible' => true], $in['incentive']);
+        // Incentive comes from the MonthLedger (same numbers as payroll); no salary => not paid.
+        $this->assertSame(['year' => 2026, 'month' => 9, 'enabled' => true, 'amount' => 0, 'maxLateMarks' => 2, 'currentLateMarks' => 0,
+            'eligible' => false, 'reasons' => ['No salary configured']], $in['incentive']);
         $this->assertCount(1, Storage::disk('local')->allFiles('selfies'));
 
         $this->punch(['punchedAt' => '2026-09-08T05:00:00Z', 'punchType' => 'IN'])->assertStatus(400)->assertJsonPath('message', 'Already checked in. Check out first.');
@@ -260,13 +281,16 @@ class AttendanceApiTest extends TestCase
             $this->punch(['punchedAt' => $d.'T05:30:00Z']);
             $this->punch(['punchedAt' => $d.'T14:00:00Z']);
         }
-        // checkout recomputes from hours (as Node); an HR edit re-runs the month cycle
-        $this->putJson("/api/v1/attendance/{$this->emp->id}/2026-09-10", ['status' => 'L'], $h)->assertOk();
         $st = AttendanceRecord::where('employee_id', $this->emp->id)->orderBy('date')->pluck('status')->all();
         $this->assertSame(['L', 'L', 'HD'], $st);
 
-        // clearing the third late mark restores a full day
-        $r = $this->putJson("/api/v1/attendance/{$this->emp->id}/2026-09-10", ['status' => 'L', 'isLate' => false, 'correctionNote' => 'ok'], $h)->assertOk()->json();
+        // Rules §3 (approved Dec 2026): a status set by SA/HR is final; the late cycle never overwrites it.
+        $this->putJson("/api/v1/attendance/{$this->emp->id}/2026-09-10", ['status' => 'L'], $h)->assertOk();
+        $st = AttendanceRecord::where('employee_id', $this->emp->id)->orderBy('date')->pluck('status')->all();
+        $this->assertSame(['L', 'L', 'L'], $st);
+        $this->assertTrue((bool) AttendanceRecord::where('employee_id', $this->emp->id)->where('date', '2026-09-10')->value('status_override'));
+
+        $r = $this->putJson("/api/v1/attendance/{$this->emp->id}/2026-09-10", ['status' => 'P', 'isLate' => false, 'correctionNote' => 'ok'], $h)->assertOk()->json();
         $this->assertSame('P', $r['status']);
         $this->assertFalse($r['isLate']);
         $this->assertSame('ok', $r['correctionNote']);
@@ -290,12 +314,16 @@ class AttendanceApiTest extends TestCase
     public function test_system_logout_closes_open_records(): void
     {
         $this->punch(['punchedAt' => '2026-09-08T04:30:00Z']);
+        $this->assertSame(0, $this->postJson('/api/v1/attendance/system-logout/run', [], $this->h($this->adminU))->json('closed'));
+        $this->at('2026-09-08T16:00:00Z'); // 21:30 IST
         $res = $this->postJson('/api/v1/attendance/system-logout/run', [], $this->h($this->adminU))->assertCreated()->json();
         $this->assertSame(1, $res['closed']);
         $rec = AttendanceRecord::where('employee_id', $this->emp->id)->first();
         $this->assertSame('SYSTEM_LOGOUT', $rec->check_out_source);
         $this->assertSame('2026-09-08T15:30:00.000Z', $rec->check_out_at->utc()->format('Y-m-d\TH:i:s.v\Z'));
-        $this->assertSame(660, $rec->work_minutes);
+        // Rules §8: hours only up to the shift end (10:00 -> 18:30 IST), no overtime.
+        $this->assertSame(510, $rec->work_minutes);
+        $this->assertSame(0, $rec->overtime_minutes);
         $this->assertSame('P', $rec->status);
         $this->assertDatabaseHas('attendance_audit_logs', ['record_id' => $rec->id, 'action' => 'SYSTEM_LOGOUT']);
         $this->assertSame(0, $this->postJson('/api/v1/attendance/system-logout/run', [], $this->h($this->hrU))->json('closed'));

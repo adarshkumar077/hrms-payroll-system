@@ -84,7 +84,7 @@ abstract class NestDtoRequest extends FormRequest
             'string' => is_string($v),
             'number' => (is_int($v) || is_float($v)) && is_finite((float) $v),
             'boolean' => is_bool($v),
-            'date' => is_string($v) && self::isIsoDate($v),
+            'date' => is_string($v) && (self::isIsoDate($v) || (! empty($spec['allowTime']) && preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $v) === 1)),
             'enum' => is_string($v) && in_array($v, $spec['values'], true),
             default => false,
         };

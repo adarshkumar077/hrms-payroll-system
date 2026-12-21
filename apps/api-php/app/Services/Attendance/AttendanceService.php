@@ -11,6 +11,7 @@ use App\Models\Employee;
 use App\Models\EmployeeAttendanceCounter;
 use App\Models\Holiday;
 use App\Models\ShiftAssignment;
+use App\Services\Ledger\MonthLedger;
 use App\Support\Audit;
 use App\Support\AuthUser;
 use App\Support\Money;
@@ -166,6 +167,83 @@ class AttendanceService
         return ['workMinutes' => $workMinutes, 'overtimeMinutes' => $overtimeMinutes, 'todaysEarnings' => $todaysEarnings];
     }
 
+    /**
+     * Late mark for a check-in: after office.work_start (10:15 IST) or the shift start, plus grace.
+     * Weekly-off days (setting weekly_off.days) are never late.
+     *
+     * @return array{0:bool,1:int} [isLate, lateMinutes]
+     */
+    private function lateFor(string $companyId, CarbonImmutable $checkInAt, ?\App\Models\Shift $shift): array
+    {
+        $weeklyOff = (array) $this->setting($companyId, 'weekly_off.days', [0]);
+        if (in_array(Tz::ist($checkInAt)->dayOfWeek, $weeklyOff, false) || ! $this->setting($companyId, 'attendance.late_mark_enabled', true)) {
+            return [false, 0];
+        }
+        $startHm = $shift?->start_time ?? $this->setting($companyId, 'office.work_start', '10:15');
+        $grace = $shift?->grace_minutes ?? $this->setting($companyId, 'office.grace_minutes', 0);
+        $expectedStart = self::parseHm((string) $startHm, $checkInAt);
+        if ($checkInAt->getTimestamp() <= $expectedStart->getTimestamp() + $grace * 60) {
+            return [false, 0];
+        }
+
+        return [true, self::jsRound(($checkInAt->getTimestamp() - $expectedStart->getTimestamp()) / 60)];
+    }
+
+    /** Day status from worked hours (office.half_day_hours 4 / office.full_day_hours 8). */
+    private function statusFromMinutes(string $companyId, int $minutes, bool $isLate): string
+    {
+        $hours = $minutes / 60;
+        if ($hours < $this->setting($companyId, 'office.half_day_hours', 4)) {
+            return 'A';
+        }
+        if ($hours < $this->setting($companyId, 'office.full_day_hours', 8)) {
+            return 'HD';
+        }
+
+        return $isLate ? 'L' : 'P';
+    }
+
+    /** Scheduled shift end (office.work_end 18:30 or the shift's end) on the IST day of the check-in. */
+    private function shiftEndFor(string $companyId, CarbonImmutable $checkInAt, ?\App\Models\Shift $shift): CarbonImmutable
+    {
+        $startHm = (string) ($shift?->start_time ?? $this->setting($companyId, 'office.work_start', '10:15'));
+        $endHm = (string) ($shift?->end_time ?? $this->setting($companyId, 'office.work_end', '18:30'));
+        $start = self::parseHm($startHm, $checkInAt);
+        $end = self::parseHm($endHm, $checkInAt);
+
+        return $end->getTimestamp() <= $start->getTimestamp() ? $end->addDay() : $end; // overnight shift
+    }
+
+    /** Auto checkout pays hours only up to the shift end, never overtime (rules §8). */
+    private function cappedWorkMinutes(string $companyId, CarbonImmutable $checkInAt, CarbonImmutable $checkOutAt, ?\App\Models\Shift $shift): int
+    {
+        $end = min($checkOutAt->getTimestamp(), $this->shiftEndFor($companyId, $checkInAt, $shift)->getTimestamp());
+
+        return max(0, self::jsRound(($end - $checkInAt->getTimestamp()) / 60));
+    }
+
+    /** Store the day's earning exactly as the MonthLedger computes it, so todays_earnings is never stale. */
+    private function syncEarningFromLedger(AttendanceRecord $record): void
+    {
+        $d = Tz::utc($record->date);
+        try {
+            $ledger = app(MonthLedger::class)->forEmployee($record->company_id, $record->employee_id, $d->year, $d->month);
+        } catch (\Throwable $e) {
+            Log::warning("Ledger earning sync failed for record {$record->id}: {$e->getMessage()}");
+
+            return;
+        }
+        foreach ($ledger['days'] as $day) {
+            if ($day['date'] === $d->format('Y-m-d')) {
+                if ($day['counted']) {
+                    AttendanceRecord::where('id', $record->id)->update(['todays_earnings' => $day['earning']]);
+                }
+
+                return;
+            }
+        }
+    }
+
     // ── marking ─────────────────────────────────────────────────────────────────
 
     public function mark(AuthUser $user, array $dto): array
@@ -173,7 +251,9 @@ class AttendanceService
         if (! $user->employeeId) {
             throw new ApiException(403, 'No employee profile linked');
         }
-        $result = $this->markForEmployee($user->companyId, $user->employeeId, array_merge($dto, ['requireGps' => true]), $user->id);
+        // Employee self punch: the server clock sets the time; a client punchedAt is ignored (rules §8).
+        unset($dto['punchedAt']);
+        $result = $this->markForEmployee($user->companyId, $user->employeeId, array_merge($dto, ['requireGps' => true]), $user->id, ['selfPunch' => true]);
 
         return [
             'record' => $this->withSignedSelfies(AttendancePrivacy::sanitizeAttendanceRecord($result['record']->toApi(), true)),
@@ -285,8 +365,19 @@ class AttendanceService
         $record = AttendanceRecord::where('employee_id', $employeeId)->where('date', Tz::dateKey($day))->first();
         $beforeJson = $record ? $this->recordSnapshot($record) : null;
 
+        PayrollLock::assertOpen($companyId, $day);
+
         $punchType = $dto['punchType']
             ?? (! $record?->check_in_at ? 'IN' : ($record->check_out_at ? 'IN' : 'OUT'));
+
+        if (! empty($opts['selfPunch']) && $punchType === 'IN' && $record) {
+            if ($record->check_out_at) {
+                throw new ApiException(400, 'Attendance for today is already closed');
+            }
+            if ($record->status_override) {
+                throw new ApiException(400, 'Attendance for today was set by HR');
+            }
+        }
 
         if ($punchType === 'IN' && $record?->check_in_at && ! $record->check_out_at) {
             throw new ApiException(400, 'Already checked in. Check out first.');
@@ -309,22 +400,8 @@ class AttendanceService
             $dto['selfieUrl'] = $this->ingestSelfie($companyId, $record?->id ?? (string) Str::uuid(), $punchType, $punchedAt, $dto['selfieUrl']);
         }
 
-        $workStart = $this->setting($companyId, 'office.work_start', '10:15');
-        $grace = $this->setting($companyId, 'office.grace_minutes', 0);
-        $lateEnabled = $this->setting($companyId, 'attendance.late_mark_enabled', true);
-
         $shift = $this->shiftFor($employeeId, $day);
-        $startHm = $shift?->start_time ?? $workStart;
-        $shiftGrace = $shift?->grace_minutes ?? $grace;
-        $expectedStart = self::parseHm((string) $startHm, $punchedAt);
-        $graceEnd = $expectedStart->getTimestamp() + $shiftGrace * 60;
-
-        $isLate = false;
-        $lateMinutes = 0;
-        if ($punchType === 'IN' && $lateEnabled && $punchedAt->getTimestamp() > $graceEnd && ! $isWeeklyOff) {
-            $isLate = true;
-            $lateMinutes = self::jsRound(($punchedAt->getTimestamp() - $expectedStart->getTimestamp()) / 60);
-        }
+        [$isLate, $lateMinutes] = $punchType === 'IN' ? $this->lateFor($companyId, $punchedAt, $shift) : [false, 0];
 
         $sourceNote = (string) json_encode([
             'address' => $dto['address'] ?? null,
@@ -367,7 +444,7 @@ class AttendanceService
                 $data['check_in_address'] = $dto['address'] ?? $record->check_in_address;
                 $data['check_in_selfie_url'] = $dto['selfieUrl'] ?? $record->check_in_selfie_url;
                 $data['check_in_maps_url'] = $mapsUrl ?? $record->check_in_maps_url;
-                if ($record->status === 'A') {
+                if ($record->status === 'A' && ! $record->status_override) {
                     $data['status'] = 'P';
                 }
             } else {
@@ -383,16 +460,8 @@ class AttendanceService
 
                 if ($record->check_in_at) {
                     $provisional = self::jsRound(($punchedAt->getTimestamp() - $record->check_in_at->getTimestamp()) / 60);
-                    $halfHours = $this->setting($companyId, 'office.half_day_hours', 4);
-                    $fullHours = $this->setting($companyId, 'office.full_day_hours', 8);
-                    $hours = $provisional / 60;
-                    if ($hours < $halfHours) {
-                        $status = 'A';
-                    } elseif ($hours < $fullHours) {
-                        $status = 'HD';
-                    } else {
-                        $status = $record->is_late ? 'L' : 'P';
-                    }
+                    // A status set by SA/HR is kept exactly (rules §3).
+                    $status = $record->status_override ? $record->status : $this->statusFromMinutes($companyId, $provisional, (bool) $record->is_late);
                     $c = $this->computeOvertimeAndEarnings($companyId, $employeeId, $day, $punchedAt, Tz::utc($record->check_in_at), $status, $shift);
                     $data['work_minutes'] = $c['workMinutes'];
                     $data['overtime_minutes'] = $c['overtimeMinutes'];
@@ -421,6 +490,10 @@ class AttendanceService
         if ($punchType === 'IN' && $isLate) {
             $this->applyLateMark($companyId, $employeeId, $day);
             $record = AttendanceRecord::findOrFail($record->id);
+        } elseif ($punchType === 'OUT' && $record->is_late) {
+            // the hour rule just re-set the status: keep the month's 3rd/6th/9th late → HD cycle
+            $this->reapplyLateConversionsForMonth($companyId, $employeeId, $day->year, $day->month);
+            $record = AttendanceRecord::findOrFail($record->id);
         }
 
         $this->writeAttendanceAudit($companyId, $record->id, $employeeId, $actorId, $punchType === 'IN' ? 'MARK_IN' : 'MARK_OUT', $beforeJson, $this->recordSnapshot($record), $opts['note'] ?? null);
@@ -430,59 +503,60 @@ class AttendanceService
         }
 
         $counter = EmployeeAttendanceCounter::where('employee_id', $employeeId)->first();
-        $incentive = $this->incentiveEligibility($companyId, $employeeId);
+        $incentive = $this->incentiveEligibility($companyId, $employeeId, $day->year, $day->month);
 
         return ['record' => $record, 'counter' => $counter, 'incentive' => $incentive];
     }
 
+    /**
+     * A late check-in: bump the employee's late-mark counter for the calendar month and re-run the
+     * month's 3rd/6th/9th late → half-day cycle (rules §3). There is no "4th late → ULOB" rule.
+     */
     private function applyLateMark(string $companyId, string $employeeId, CarbonImmutable $day): void
     {
-        $windowMonths = (int) $this->setting($companyId, 'attendance.ulob_window_months', 6);
-        $ulobThreshold = $this->setting($companyId, 'attendance.ulob_threshold', 4);
-        $lateToHalf = $this->setting($companyId, 'attendance.late_marks_to_half_day', 3);
-
+        $start = CarbonImmutable::create($day->year, $day->month, 1, 0, 0, 0, 'UTC');
+        $end = $start->endOfMonth()->startOfDay();
         $counter = EmployeeAttendanceCounter::where('employee_id', $employeeId)->first();
 
-        if (! $counter || $day->getTimestamp() > $counter->window_end->getTimestamp()) {
-            $start = Tz::dateOnly($day);
-            $end = CarbonImmutable::instance((new \DateTime($start->format('Y-m-d H:i:s'), new \DateTimeZone('UTC')))->modify("+{$windowMonths} months"))->utc();
+        $inWindow = $counter && $counter->window_start && $counter->window_end
+            && Tz::dateKey($counter->window_start) === $start->format('Y-m-d')
+            && Tz::dateKey($counter->window_end) === $end->format('Y-m-d');
+        if (! $inWindow) {
             $vals = ['late_mark_count' => 1, 'ulob_count' => 0, 'window_start' => $start, 'window_end' => $end, 'last_reset_at' => $start];
             if ($counter) {
                 $counter->update($vals);
             } else {
-                $counter = EmployeeAttendanceCounter::create(['company_id' => $companyId, 'employee_id' => $employeeId] + $vals);
+                EmployeeAttendanceCounter::create(['company_id' => $companyId, 'employee_id' => $employeeId] + $vals);
             }
-            $counter->refresh();
         } else {
             DB::table('employee_attendance_counters')->where('id', $counter->id)
                 ->increment('late_mark_count', 1, ['updated_at' => now('UTC')->format('Y-m-d H:i:s.v')]);
-            $counter->refresh();
-        }
-
-        $dateKey = Tz::dateKey($day);
-        if ($counter->late_mark_count > 0 && $lateToHalf != 0 && $counter->late_mark_count % (int) $lateToHalf === 0) {
-            AttendanceRecord::where('employee_id', $employeeId)->where('date', $dateKey)->update(['status' => 'HD']);
-        }
-
-        if ($counter->late_mark_count >= $ulobThreshold) {
-            DB::table('employee_attendance_counters')->where('id', $counter->id)
-                ->update(['ulob_count' => DB::raw('ulob_count + 1'), 'late_mark_count' => 0, 'updated_at' => now('UTC')->format('Y-m-d H:i:s.v')]);
-            AttendanceRecord::where('employee_id', $employeeId)->where('date', $dateKey)->update(['status' => 'ULOB']);
         }
 
         $this->reapplyLateConversionsForMonth($companyId, $employeeId, $day->year, $day->month);
     }
 
-    public function incentiveEligibility(string $companyId, string $employeeId): array
+    /**
+     * Incentive status shown to the employee, read from the MonthLedger (the same numbers payroll
+     * uses): eligible, reasons and the month's late-mark count.
+     */
+    public function incentiveEligibility(string $companyId, string $employeeId, ?int $year = null, ?int $month = null, ?array $ledger = null): array
     {
-        $enabled = $this->setting($companyId, 'incentive.enabled', true);
+        $now = Tz::ist(CarbonImmutable::now('UTC'));
+        $y = $year ?? $now->year;
+        $m = $month ?? $now->month;
+        $enabled = (bool) $this->setting($companyId, 'incentive.enabled', true);
         $amount = $this->setting($companyId, 'incentive.amount', 0);
-        $maxLate = $this->setting($companyId, 'incentive.max_late_marks', 0);
-        $counter = EmployeeAttendanceCounter::where('employee_id', $employeeId)->first();
-        $late = $counter?->late_mark_count ?? 0;
-        $eligible = (bool) $enabled && $late <= $maxLate;
+        $maxLate = $this->setting($companyId, 'incentive.max_late_marks', 2);
 
-        return ['enabled' => $enabled, 'amount' => $amount, 'maxLateMarks' => $maxLate, 'currentLateMarks' => $late, 'eligible' => $eligible];
+        $ledger ??= app(MonthLedger::class)->forEmployee($companyId, $employeeId, $y, $m);
+
+        return [
+            'year' => $y, 'month' => $m, 'enabled' => $enabled, 'amount' => $amount, 'maxLateMarks' => $maxLate,
+            'currentLateMarks' => (int) $ledger['counts']['late'],
+            'eligible' => (bool) $ledger['incentive']['eligible'],
+            'reasons' => array_values($ledger['incentive']['reasons']),
+        ];
     }
 
     // ── employee self views ─────────────────────────────────────────────────────
@@ -500,7 +574,8 @@ class AttendanceService
         $records = AttendanceRecord::where('employee_id', $user->employeeId)
             ->where('date', '>=', $from)->where('date', '<=', $to)->orderBy('date')->get();
         $counter = EmployeeAttendanceCounter::where('employee_id', $user->employeeId)->first();
-        $incentive = $this->incentiveEligibility($user->companyId, $user->employeeId);
+        $ledger = app(MonthLedger::class)->forEmployee($user->companyId, $user->employeeId, $y, $m);
+        $incentive = $this->incentiveEligibility($user->companyId, $user->employeeId, $y, $m, $ledger);
         $counts = [];
         foreach ($records as $r) {
             $counts[$r->status] = ($counts[$r->status] ?? 0) + 1;
@@ -510,6 +585,8 @@ class AttendanceService
             'year' => $y, 'month' => $m,
             'records' => AttendancePrivacy::sanitizeAttendanceRecords($records->map->toApi()->all(), false),
             'counts' => (object) $counts, 'counter' => $counter, 'incentive' => $incentive,
+            // Rolling 6-month ULOB count; warning from the 3rd (rules §4).
+            'ulob' => ['inWindow' => $ledger['ulob']['inWindow'], 'warning' => $ledger['ulob']['warning'], 'windowMonths' => $ledger['ulob']['windowMonths']],
         ];
     }
 
@@ -844,18 +921,20 @@ class AttendanceService
             $hoursBasedHd = (bool) $rec->check_out_at && $hours >= $halfHours && $hours < $fullHours;
             $fullDayHours = (bool) $rec->check_out_at && $hours >= $fullHours;
 
-            if ($rec->is_late) {
+            if ($rec->status_override) {
+                // A day SA/HR set by hand keeps exactly that status (rules §3); its late mark still
+                // counts in the month's cycle, as in the MonthLedger.
+                if ($rec->is_late && in_array($rec->status, $cycleMutable, true)) {
+                    $lateCount++;
+                }
+
+                continue;
+            }
+
+            if ($rec->is_late && in_array($rec->status, $cycleMutable, true)) {
                 $lateCount++;
                 $shouldConvert = $lateCount % $lateToHalf === 0;
-                if (in_array($rec->status, $cycleMutable, true)) {
-                    if ($shouldConvert) {
-                        $nextStatus = 'HD';
-                    } elseif ($hoursBasedHd) {
-                        $nextStatus = 'HD';
-                    } else {
-                        $nextStatus = 'L';
-                    }
-                }
+                $nextStatus = ($shouldConvert || $hoursBasedHd) ? 'HD' : 'L';
             } elseif (in_array($rec->status, $cycleMutable, true)) {
                 if ($rec->status === 'HD' && $fullDayHours && ! $hoursBasedHd) {
                     $nextStatus = 'P';
@@ -927,8 +1006,12 @@ class AttendanceService
             $punches = AttendancePunch::where('record_id', $record->id)->orderBy('punched_at')
                 ->get(['id', 'punched_at', 'punch_type', 'method', 'latitude', 'longitude', 'accuracy_m', 'address', 'maps_url', 'device_info', 'created_at'])
                 ->map->toApi()->all();
-            $auditLogs = AttendanceAuditLog::where('record_id', $record->id)->orderBy('created_at')
-                ->get(['id', 'action', 'note', 'created_at', 'actor_id'])->map->toApi()->all();
+            $auditLogs = $this->withActorNames(AttendanceAuditLog::where('record_id', $record->id)->orderBy('created_at')
+                ->get(['id', 'action', 'note', 'created_at', 'actor_id', 'before_json', 'after_json'])->map->toApi()->all());
+            if (! $privileged) {
+                // before/after snapshots are for SA/HR/Admin only
+                $auditLogs = array_map(fn ($a) => array_merge($a, ['beforeJson' => null, 'afterJson' => null]), $auditLogs);
+            }
             $recArr = $record->toApi();
             $recArr['punches'] = $punches;
             $recArr['auditLogs'] = $auditLogs;
@@ -968,6 +1051,32 @@ class AttendanceService
         ];
     }
 
+    /** @return array<string,string> user id => display name (users.display_name, else the linked employee's name) */
+    private function actorNames(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter($ids, fn ($v) => is_string($v) && $v !== '')));
+        if (! $ids) {
+            return [];
+        }
+
+        return DB::table('users as u')->leftJoin('employees as e', 'e.id', '=', 'u.employee_id')->whereIn('u.id', $ids)
+            ->get(['u.id', 'u.display_name', 'u.login_id', 'e.first_name', 'e.last_name'])
+            ->mapWithKeys(function ($r) {
+                $emp = trim(($r->first_name ?? '').' '.($r->last_name ?? ''));
+                $name = trim((string) $r->display_name) !== '' ? (string) $r->display_name : ($emp !== '' ? $emp : (string) $r->login_id);
+
+                return [$r->id => $name];
+            })->all();
+    }
+
+    /** Adds `actorName` ("System" for scheduler entries) so the UI can show "edited by X on <date/time>". */
+    private function withActorNames(array $logs): array
+    {
+        $names = $this->actorNames(array_column($logs, 'actorId'));
+
+        return array_map(fn (array $l) => $l + ['actorName' => ! empty($l['actorId']) ? ($names[$l['actorId']] ?? null) : 'System'], $logs);
+    }
+
     public function auditLogs(AuthUser $user, array $opts): array
     {
         if (! $this->isHr($user) && ! empty($opts['employeeId']) && $opts['employeeId'] !== $user->employeeId) {
@@ -985,9 +1094,25 @@ class AttendanceService
             $q->where('created_at', '<=', Tz::parse($opts['to']));
         }
 
-        return $q->orderByDesc('created_at')->limit(500)->get()->map->toApi()->all();
+        return $this->withActorNames($q->orderByDesc('created_at')->limit(500)->get()->map->toApi()->all());
     }
 
+    /** An edit time: full ISO date-time, or "HH:mm" on the record's date (company clock). */
+    private function parseEditTime(string $value, CarbonImmutable $day): CarbonImmutable
+    {
+        if (preg_match('/^(\d{1,2}):(\d{2})(?::\d{2})?$/', trim($value), $m)) {
+            return CarbonImmutable::create($day->year, $day->month, $day->day, (int) $m[1], (int) $m[2], 0, Tz::business())->utc();
+        }
+
+        return Tz::parse($value);
+    }
+
+    /**
+     * SA/HR edit of one day (rules §8). Any status; optional in/out times, late flag/minutes and a
+     * note. A status sent here is final (status_override = true): the late cycle and the hour rules
+     * never change it. Hours/overtime are recomputed from the times and todays_earnings from the
+     * MonthLedger. Every edit is audit-logged with before/after; a payroll-approved month is locked.
+     */
     public function correct(AuthUser $user, string $employeeId, string $date, array $dto): array
     {
         if (! $this->isHr($user)) {
@@ -997,80 +1122,130 @@ class AttendanceService
         if (! Employee::where('id', $employeeId)->where('company_id', $user->companyId)->exists()) {
             throw new ApiException(404, 'Employee not found');
         }
+        PayrollLock::assertOpen($user->companyId, $day);
 
         $existing = AttendanceRecord::where('employee_id', $employeeId)->where('date', Tz::dateKey($day))->first();
         $beforeJson = $existing ? $this->recordSnapshot($existing) : null;
+        $noteText = $dto['correctionNote'] ?? $dto['note'] ?? null;
+        $shift = $this->shiftFor($employeeId, $day);
 
-        $extra = [];
-        if (isset($dto['overtimeMinutes'])) {
-            $extra['overtime_minutes'] = $dto['overtimeMinutes'];
+        $oldIn = $existing?->check_in_at ? Tz::utc($existing->check_in_at) : null;
+        $oldOut = $existing?->check_out_at ? Tz::utc($existing->check_out_at) : null;
+        $newIn = ! empty($dto['checkInAt']) ? $this->parseEditTime((string) $dto['checkInAt'], $day) : null;
+        $newOut = ! empty($dto['checkOutAt']) ? $this->parseEditTime((string) $dto['checkOutAt'], $day) : null;
+        $inChanged = $newIn !== null && ($oldIn === null || $oldIn->getTimestamp() !== $newIn->getTimestamp());
+        $outChanged = $newOut !== null && ($oldOut === null || $oldOut->getTimestamp() !== $newOut->getTimestamp());
+        $checkInAt = $newIn ?? $oldIn;
+        $checkOutAt = $newOut ?? $oldOut;
+        if ($checkInAt && $checkOutAt && $checkOutAt->getTimestamp() <= $checkInAt->getTimestamp()) {
+            throw new ApiException(400, 'Check-out time must be after check-in time');
         }
-        if (isset($dto['todaysEarnings'])) {
-            $extra['todays_earnings'] = $dto['todaysEarnings'];
+
+        $data = [];
+        if ($inChanged) {
+            $data['check_in_at'] = $newIn;
         }
+        // Only a real change of the checkout time relabels it as an HR checkout (keeps SYSTEM_LOGOUT otherwise).
+        $outSource = $existing?->check_out_source;
+        if ($outChanged) {
+            $data['check_out_at'] = $newOut;
+            $data['check_out_source'] = $outSource = AttendancePrivacy::HR_MANUAL;
+        }
+
+        // Late flag: explicit wins; otherwise a changed check-in is re-checked against the reporting time.
+        $isLate = (bool) ($existing?->is_late ?? false);
+        $lateMinutes = (int) ($existing?->late_minutes ?? 0);
         if (isset($dto['isLate'])) {
-            $extra['is_late'] = $dto['isLate'];
-            if ($dto['isLate'] === false && ! isset($dto['lateMinutes'])) {
-                $extra['late_minutes'] = 0;
+            $isLate = (bool) $dto['isLate'];
+            if (isset($dto['lateMinutes'])) {
+                $lateMinutes = (int) $dto['lateMinutes'];
+            } elseif (! $isLate) {
+                $lateMinutes = 0;
+            } elseif ($checkInAt && ($inChanged || $lateMinutes === 0)) {
+                $lateMinutes = $this->lateFor($user->companyId, $checkInAt, $shift)[1];
+            }
+        } else {
+            if ($inChanged) {
+                [$isLate, $lateMinutes] = $this->lateFor($user->companyId, $newIn, $shift);
+            }
+            if (isset($dto['lateMinutes'])) {
+                $lateMinutes = (int) $dto['lateMinutes'];
             }
         }
-        if (isset($dto['lateMinutes'])) {
-            $extra['late_minutes'] = $dto['lateMinutes'];
+        $data['is_late'] = $isLate;
+        $data['late_minutes'] = $lateMinutes;
+
+        // Hours and overtime from the times (an auto checkout counts only up to the shift end, no overtime).
+        $workMinutes = $existing?->work_minutes;
+        if ($checkInAt && $checkOutAt && ($inChanged || $outChanged || $workMinutes === null)) {
+            if ($outSource === AttendancePrivacy::SYSTEM_LOGOUT) {
+                $workMinutes = $this->cappedWorkMinutes($user->companyId, $checkInAt, $checkOutAt, $shift);
+                $data['overtime_minutes'] = 0;
+            } else {
+                $c = $this->computeOvertimeAndEarnings($user->companyId, $employeeId, $day, $checkOutAt, $checkInAt, 'P', $shift);
+                $workMinutes = $c['workMinutes'];
+                $data['overtime_minutes'] = $c['overtimeMinutes'];
+            }
+            $data['work_minutes'] = $workMinutes;
         }
+        if (isset($dto['overtimeMinutes'])) {
+            $data['overtime_minutes'] = (int) $dto['overtimeMinutes'];
+        }
+
+        // Status: one sent by SA/HR is final; otherwise keep it, or re-derive it from new hours.
+        if (! empty($dto['status'])) {
+            $status = $dto['status'];
+            $data['status_override'] = true;
+        } elseif ($existing) {
+            $status = $existing->status;
+            if (! $existing->status_override && ($inChanged || $outChanged) && $checkInAt && $checkOutAt) {
+                $status = $this->statusFromMinutes($user->companyId, (int) $workMinutes, $isLate);
+            }
+        } else {
+            $status = ($checkInAt && $checkOutAt) ? $this->statusFromMinutes($user->companyId, (int) $workMinutes, $isLate) : 'P';
+        }
+        $data['status'] = $status;
+
         foreach (['checkInAddress' => 'check_in_address', 'checkOutAddress' => 'check_out_address',
             'checkInMapsUrl' => 'check_in_maps_url', 'checkOutMapsUrl' => 'check_out_maps_url'] as $k => $col) {
             if (isset($dto[$k])) {
-                $extra[$col] = $dto[$k];
+                $data[$col] = $dto[$k];
             }
         }
         if (isset($dto['checkInSelfieUrl'])) {
-            $extra['check_in_selfie_url'] = $this->ingestSelfie($user->companyId, $existing?->id ?? (string) Str::uuid(), 'IN', $day, $dto['checkInSelfieUrl']);
+            $data['check_in_selfie_url'] = $this->ingestSelfie($user->companyId, $existing?->id ?? (string) Str::uuid(), 'IN', $day, $dto['checkInSelfieUrl']);
         }
         if (isset($dto['checkOutSelfieUrl'])) {
-            $extra['check_out_selfie_url'] = $this->ingestSelfie($user->companyId, $existing?->id ?? (string) Str::uuid(), 'OUT', $day, $dto['checkOutSelfieUrl']);
-        }
-        if (! empty($dto['checkOutAt'])) {
-            $extra['check_out_source'] = AttendancePrivacy::HR_MANUAL;
+            $data['check_out_selfie_url'] = $this->ingestSelfie($user->companyId, $existing?->id ?? (string) Str::uuid(), 'OUT', $day, $dto['checkOutSelfieUrl']);
         }
         if (isset($dto['method'])) {
-            $extra['method'] = $dto['method'];
+            $data['method'] = $dto['method'];
         }
-        if (! empty($dto['checkInAt'])) {
-            $extra['check_in_at'] = Tz::parse($dto['checkInAt']);
+        if ($noteText !== null) {
+            $data['correction_note'] = $noteText;
         }
-        if (! empty($dto['checkOutAt'])) {
-            $extra['check_out_at'] = Tz::parse($dto['checkOutAt']);
-        }
+        $data['corrected_by'] = $user->id;
 
-        $checkInAt = ! empty($dto['checkInAt']) ? Tz::parse($dto['checkInAt']) : ($existing?->check_in_at ? Tz::utc($existing->check_in_at) : null);
-        $checkOutAt = ! empty($dto['checkOutAt']) ? Tz::parse($dto['checkOutAt']) : ($existing?->check_out_at ? Tz::utc($existing->check_out_at) : null);
-        if ($checkInAt && $checkOutAt && ! isset($dto['overtimeMinutes']) && (! empty($dto['checkInAt']) || ! empty($dto['checkOutAt']))) {
-            $c = $this->computeOvertimeAndEarnings($user->companyId, $employeeId, $day, $checkOutAt, $checkInAt, $dto['status'], $this->shiftFor($employeeId, $day));
-            $extra['work_minutes'] = $c['workMinutes'];
-            $extra['overtime_minutes'] = $c['overtimeMinutes'];
-            if (! isset($dto['todaysEarnings'])) {
-                $extra['todays_earnings'] = $c['todaysEarnings'];
-            }
-        }
-
-        $note = array_key_exists('correctionNote', $dto) && $dto['correctionNote'] !== null ? ['correction_note' => $dto['correctionNote']] : [];
         if ($existing) {
-            $existing->update(['status' => $dto['status'], 'corrected_by' => $user->id] + $note + $extra);
+            $existing->update($data);
             $record = $existing->refresh();
         } else {
             $record = AttendanceRecord::create([
-                'company_id' => $user->companyId, 'employee_id' => $employeeId, 'date' => $day, 'status' => $dto['status'],
-                'check_in_at' => ! empty($dto['checkInAt']) ? Tz::parse($dto['checkInAt']) : null,
-                'check_out_at' => ! empty($dto['checkOutAt']) ? Tz::parse($dto['checkOutAt']) : null,
-                'method' => $dto['method'] ?? 'MANUAL', 'corrected_by' => $user->id,
-            ] + $note + $extra)->refresh();
+                'company_id' => $user->companyId, 'employee_id' => $employeeId, 'date' => $day,
+                'check_in_at' => $newIn, 'check_out_at' => $newOut, 'method' => $dto['method'] ?? 'MANUAL',
+            ] + $data)->refresh();
         }
 
-        $this->writeAttendanceAudit($user->companyId, $record->id, $employeeId, $user->id, 'CORRECT', $beforeJson, $this->recordSnapshot($record), $dto['correctionNote'] ?? null);
-        Audit::log($user->companyId, 'UPDATE', 'AttendanceRecord', $record->id, $user->id, ['correction' => true, 'status' => $dto['status']]);
-
         $this->reapplyLateConversionsForMonth($user->companyId, $employeeId, $day->year, $day->month);
+        if (isset($dto['todaysEarnings'])) {
+            AttendanceRecord::where('id', $record->id)->update(['todays_earnings' => $dto['todaysEarnings']]);
+        } else {
+            $this->syncEarningFromLedger($record);
+        }
         $refreshed = AttendanceRecord::find($record->id) ?? $record;
+
+        $this->writeAttendanceAudit($user->companyId, $record->id, $employeeId, $user->id, 'CORRECT', $beforeJson, $this->recordSnapshot($refreshed), $noteText);
+        Audit::log($user->companyId, 'UPDATE', 'AttendanceRecord', $record->id, $user->id, ['correction' => true, 'status' => $status]);
 
         return $this->withSignedSelfies(AttendancePrivacy::sanitizeAttendanceRecord($refreshed->toApi(), true));
     }
@@ -1179,28 +1354,24 @@ class AttendanceService
             return false;
         }
 
+        // Missing checkout: hours count only up to the shift end (18:30 or the shift's end), no
+        // overtime; the status follows those hours unless SA/HR set it (rules §8).
         $day = Tz::utc($rec->date);
         $shift = $this->shiftFor($rec->employee_id, $day);
+        $checkIn = Tz::utc($rec->check_in_at);
+        $workMinutes = $this->cappedWorkMinutes($rec->company_id, $checkIn, $logoutAt, $shift);
+        $status = $rec->status_override ? $rec->status : $this->statusFromMinutes($rec->company_id, $workMinutes, (bool) $rec->is_late);
 
-        $provisional = self::jsRound(($logoutAt->getTimestamp() - $rec->check_in_at->getTimestamp()) / 60);
-        $halfHours = $this->setting($rec->company_id, 'office.half_day_hours', 4);
-        $fullHours = $this->setting($rec->company_id, 'office.full_day_hours', 8);
-        $hours = $provisional / 60;
-        if ($hours < $halfHours) {
-            $status = 'A';
-        } elseif ($hours < $fullHours) {
-            $status = 'HD';
-        } else {
-            $status = $rec->is_late ? 'L' : 'P';
-        }
-
-        $c = $this->computeOvertimeAndEarnings($rec->company_id, $rec->employee_id, $day, $logoutAt, Tz::utc($rec->check_in_at), $status, $shift);
-
-        AttendanceRecord::where('id', $rec->id)->first()->update([
-            'work_minutes' => $c['workMinutes'], 'overtime_minutes' => $c['overtimeMinutes'], 'todays_earnings' => $c['todaysEarnings'],
+        $fresh = AttendanceRecord::where('id', $rec->id)->first();
+        $fresh->update([
+            'work_minutes' => $workMinutes, 'overtime_minutes' => 0,
             'status' => $status, 'check_out_source' => AttendancePrivacy::SYSTEM_LOGOUT, 'check_out_address' => $autoAddress,
             'check_out_maps_url' => $autoMaps, 'check_out_latitude' => $rec->check_in_latitude, 'check_out_longitude' => $rec->check_in_longitude,
         ]);
+        $this->reapplyLateConversionsForMonth($rec->company_id, $rec->employee_id, $day->year, $day->month);
+        $this->syncEarningFromLedger($fresh);
+        $earning = Money::toNumberOrNull(AttendanceRecord::where('id', $rec->id)->value('todays_earnings'));
+        $c = ['workMinutes' => $workMinutes, 'overtimeMinutes' => 0, 'todaysEarnings' => $earning];
 
         AttendancePunch::create([
             'company_id' => $rec->company_id, 'employee_id' => $rec->employee_id, 'record_id' => $rec->id,

@@ -130,7 +130,10 @@ class MeTest extends TestCase
         $this->assertSame(['P' => 2, 'A' => 1], $c['counts']);
         $this->assertSame(2, $c['counter']['lateMarkCount']);
         $this->assertSame('2026-07-01T00:00:00.000Z', $c['counter']['windowEnd']);
-        $this->assertSame(['enabled' => true, 'amount' => 0, 'maxLateMarks' => 3, 'currentLateMarks' => 2, 'eligible' => true], $c['incentive']);
+        // Incentive is read from the MonthLedger (rules §6): June 2026 has absent days and no salary.
+        $this->assertSame(['year' => 2026, 'month' => 6, 'enabled' => true, 'amount' => 0, 'maxLateMarks' => 3, 'currentLateMarks' => 0,
+            'eligible' => false, 'reasons' => ['No salary configured']], $c['incentive']);
+        $this->assertSame(['inWindow' => 0, 'warning' => false, 'windowMonths' => 6], $c['ulob']);
         $this->assertCount(3, $c['records']);
 
         // other employee sees only their own

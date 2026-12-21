@@ -45,6 +45,17 @@ final class ObjectStorage
         return self::disk()->exists($k) ? self::disk()->get($k) : null;
     }
 
+    /** Delete a stored object; true when it existed. */
+    public static function delete(string $key): bool
+    {
+        $k = self::cleanKey($key);
+        if (! self::disk()->exists($k)) {
+            return false;
+        }
+
+        return self::disk()->delete($k);
+    }
+
     private static function secret(): string
     {
         $s = (string) (env('STORAGE_SIGNING_SECRET') ?: env('JWT_ACCESS_SECRET'));

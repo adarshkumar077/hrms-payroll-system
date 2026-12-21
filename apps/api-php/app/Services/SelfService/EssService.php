@@ -10,7 +10,6 @@ use App\Models\PayrollLine;
 use App\Services\Reports\Rows;
 use App\Support\AuthUser;
 use App\Support\Money;
-use App\Support\Settings;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -119,10 +118,9 @@ class EssService
             $counts[$r->status] = ($counts[$r->status] ?? 0) + 1;
         }
         $counter = DB::table('employee_attendance_counters')->where('employee_id', $employeeId)->first();
-        $late = $counter ? (int) $counter->late_mark_count : 0;
-        $enabled = Settings::bool($u->companyId, 'incentive.enabled', true);
-        $amount = Settings::number($u->companyId, 'incentive.amount', 0);
-        $maxLate = Settings::number($u->companyId, 'incentive.max_late_marks', 0);
+        // Incentive + ULOB status from the MonthLedger: the same numbers payroll uses.
+        $ledger = app(\App\Services\Ledger\MonthLedger::class)->forEmployee($u->companyId, $employeeId, $y, $m);
+        $incentive = app(\App\Services\Attendance\AttendanceService::class)->incentiveEligibility($u->companyId, $employeeId, $y, $m, $ledger);
 
         return [
             'year' => $y,
@@ -134,13 +132,8 @@ class EssService
                 'records' => $api,
                 'counts' => (object) $counts,
                 'counter' => $counter ? Rows::camel($counter, [], [], [], ['window_start', 'window_end']) : null,
-                'incentive' => [
-                    'enabled' => $enabled,
-                    'amount' => $amount,
-                    'maxLateMarks' => $maxLate,
-                    'currentLateMarks' => $late,
-                    'eligible' => $enabled && $late <= $maxLate,
-                ],
+                'incentive' => $incentive,
+                'ulob' => ['inWindow' => $ledger['ulob']['inWindow'], 'warning' => $ledger['ulob']['warning'], 'windowMonths' => $ledger['ulob']['windowMonths']],
             ],
         ];
     }

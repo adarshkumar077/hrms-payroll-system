@@ -7,9 +7,9 @@ use App\Services\Leave\LeaveService;
 use Illuminate\Console\Command;
 
 /**
- * Monthly EL accrual / yearly carry-forward for every company. Node has no cron for these (HR
- * triggers POST /leave/accrual/run and /leave/carry-forward/run), so they are NOT scheduled; run
- * from a cPanel cron if wanted:  php artisan leave:accrue   |   php artisan leave:accrue --carry-forward=2026
+ * Monthly PL accrual (scheduled in routes/console.php: 1st of the month 00:30 IST; idempotent per
+ * employee per month) or, with --carry-forward=YEAR, the yearly carry-forward (run by hand):
+ *   php artisan leave:accrue   |   php artisan leave:accrue --carry-forward=2026
  */
 class LeaveAccrue extends Command
 {
