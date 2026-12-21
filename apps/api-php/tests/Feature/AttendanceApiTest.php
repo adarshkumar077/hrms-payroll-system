@@ -171,7 +171,7 @@ class AttendanceApiTest extends TestCase
         $this->assertCount(30, $c['days']);
         $this->assertSame('P', $c['days'][7]['status']);
         $this->assertSame('WO', $c['days'][5]['status']); // Sunday 6 Sep
-        $this->assertSame('NONE', $c['days'][0]['status']);
+        $this->assertSame('A', $c['days'][0]['status']); // past working day with no entry = Absent (approved rule)
         $this->assertSame(1, $c['summary']['present']);
         $this->getJson('/api/v1/me/attendance/summary', $this->h(Fixtures::user($this->co, 'EMPLOYEE')))->assertForbidden()->assertJsonPath('message', 'No employee profile');
     }

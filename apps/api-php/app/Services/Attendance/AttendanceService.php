@@ -627,6 +627,7 @@ class AttendanceService
         }
 
         $todayKey = Tz::ist($now)->format('Y-m-d');
+        $ledgerDays = collect(app(\App\Services\Ledger\MonthLedger::class)->forEmployee($user->companyId, $user->employeeId, $y, $m)['days'])->keyBy('date')->all();
         $days = [];
         $summary = ['present' => 0, 'absent' => 0, 'late' => 0, 'halfDays' => 0, 'paidLeaves' => 0, 'wfh' => 0,
             'holidays' => 0, 'weekOffs' => 0, 'ulob' => 0, 'od' => 0, 'totalWorkingDays' => 0];
@@ -640,11 +641,18 @@ class AttendanceService
             $isWeekOff = in_array($dow, $weeklyOff, false);
             $isHoliday = (bool) $holiday;
 
-            $status = $record?->status ?? 'NONE';
-            if (! $record && $isHoliday) {
-                $status = 'H';
-            } elseif (! $record && $isWeekOff) {
-                $status = 'WO';
+            // Status comes from the month ledger (same rules as earnings/payroll): a past working
+            // day with no entry is A, the late cycle and approved leave are applied, future days stay open.
+            $ld = $ledgerDays[$key] ?? null;
+            if ($ld && $ld['counted'] && $ld['status']) {
+                $status = $ld['status'] === 'PH' ? 'H' : $ld['status'];
+            } else {
+                $status = $record?->status ?? 'NONE';
+                if (! $record && $isHoliday) {
+                    $status = 'H';
+                } elseif (! $record && $isWeekOff) {
+                    $status = 'WO';
+                }
             }
 
             match ($status) {
@@ -680,6 +688,8 @@ class AttendanceService
                 'checkOutSource' => $record?->check_out_source,
                 'checkOutLabel' => AttendancePrivacy::checkOutSourceLabel($record?->check_out_source),
                 'workMinutes' => $record?->work_minutes,
+                'earning' => $ld['earning'] ?? null,
+                'lateConverted' => $ld['lateConverted'] ?? false,
                 'remarks' => $record?->correction_note
                     ?? (($record?->check_out_source === AttendancePrivacy::SYSTEM_LOGOUT) ? 'Auto Checkout' : null),
             ];
