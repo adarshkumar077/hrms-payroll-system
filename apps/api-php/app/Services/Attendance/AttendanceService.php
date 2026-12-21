@@ -357,7 +357,9 @@ class AttendanceService
             : (($lat !== null && $lng !== null) ? AttendanceFormat::buildMapsUrl($lat, $lng) : null);
 
         $punchedAt = ! empty($dto['punchedAt']) ? Tz::parse($dto['punchedAt']) : CarbonImmutable::now('UTC');
-        $day = Tz::dateOnly($punchedAt);
+        // The attendance day is the company (IST) calendar date of the punch, so a 00:30 IST punch is not filed on the previous day.
+        $ist = Tz::ist($punchedAt);
+        $day = CarbonImmutable::create($ist->year, $ist->month, $ist->day, 0, 0, 0, 'UTC');
 
         $weeklyOff = (array) $this->setting($companyId, 'weekly_off.days', [0]);
         $isWeeklyOff = in_array(Tz::ist($punchedAt)->dayOfWeek, $weeklyOff, false);
@@ -624,7 +626,7 @@ class AttendanceService
             $holidayByDate[Tz::dateKey($h->date)] = $h;
         }
 
-        $todayKey = Tz::dateKey(Tz::dateOnly($now));
+        $todayKey = Tz::ist($now)->format('Y-m-d');
         $days = [];
         $summary = ['present' => 0, 'absent' => 0, 'late' => 0, 'halfDays' => 0, 'paidLeaves' => 0, 'wfh' => 0,
             'holidays' => 0, 'weekOffs' => 0, 'ulob' => 0, 'od' => 0, 'totalWorkingDays' => 0];
