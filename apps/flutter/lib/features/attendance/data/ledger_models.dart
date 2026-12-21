@@ -1,3 +1,4 @@
+import 'attendance_models.dart';
 import '../../../core/util/dates.dart';
 import '../../../core/util/format.dart';
 
@@ -79,7 +80,10 @@ class LedgerDay {
   final num ulobPenaltyDays;
 
   int get day => int.tryParse(date.length >= 10 ? date.substring(8, 10) : '') ?? 0;
-  String get label => statusLabel.isNotEmpty ? statusLabel : status;
+  /// Human label; a day not counted yet (today before check-in, future) reads "Not checked in yet".
+  String get label => statusLabel.isNotEmpty
+      ? statusLabel
+      : (status.isEmpty || status == AttStatus.none ? 'Not checked in yet' : AttStatus.label(status));
 
   factory LedgerDay.fromJson(Map<String, dynamic> j) => LedgerDay(
         date: dateKeyOf(j['date']),
