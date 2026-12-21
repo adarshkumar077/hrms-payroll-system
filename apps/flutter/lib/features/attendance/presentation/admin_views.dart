@@ -398,6 +398,7 @@ class AttendanceGrid extends StatelessWidget {
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(children: [
               const SizedBox(
@@ -411,7 +412,8 @@ class AttendanceGrid extends StatelessWidget {
                               style: TextStyle(fontWeight: FontWeight.w600))))),
               for (var d = 1; d <= days; d++)
                 SizedBox(
-                    width: _cell,
+                    // Same footprint as a _GridCell (width + 1px margin each side), so day numbers stay over their cells.
+                    width: _cell + 2,
                     height: _cell,
                     child: Center(
                         child: Text('$d',
