@@ -39,11 +39,15 @@ type CreateEmployeeResponse = EmployeeRow & {
   };
 };
 
-function generateRandomPassword(length = 12) {
+/** Cryptographically random password (Web Crypto; rejection sampling avoids modulo bias). */
+function generateRandomPassword(length = 14) {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
+  const limit = 256 - (256 % chars.length);
   let out = '';
-  for (let i = 0; i < length; i += 1) {
-    out += chars[Math.floor(Math.random() * chars.length)];
+  const buf = new Uint8Array(1);
+  while (out.length < length) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < limit) out += chars[buf[0] % chars.length];
   }
   return out;
 }
@@ -207,7 +211,7 @@ export default function EmployeesPage() {
           employeeCode: form.employeeCode.trim(),
           firstName: form.firstName,
           lastName: form.lastName || undefined,
-          email: form.email || undefined,
+          email: form.email.trim().toLowerCase(),
           mobile: form.mobile,
           gender: form.gender,
           department: form.department || undefined,
@@ -484,7 +488,7 @@ export default function EmployeesPage() {
               [
                 ['firstName', 'First name', true],
                 ['lastName', 'Last name', false],
-                ['email', 'Email', false],
+                ['email', 'Email (OTP login codes are sent here)', true],
                 ['mobile', 'Mobile', true],
                 ['department', 'Department', false],
                 ['designation', 'Designation', false],
@@ -505,7 +509,8 @@ export default function EmployeesPage() {
                   required={required}
                   minLength={key === 'username' ? 5 : undefined}
                   maxLength={key === 'mobile' ? 10 : undefined}
-                  inputMode={key === 'mobile' ? 'numeric' : undefined}
+                  inputMode={key === 'mobile' ? 'numeric' : key === 'email' ? 'email' : undefined}
+                  type={key === 'email' ? 'email' : 'text'}
                 />
                 {fieldErrors[key] && <p className="mt-1 text-xs text-red-600">{fieldErrors[key]}</p>}
               </label>

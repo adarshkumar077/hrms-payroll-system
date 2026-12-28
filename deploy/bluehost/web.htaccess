@@ -1,0 +1,57 @@
+# EITF HRMS web (Flutter) - upload root of the hrms. subdomain
+Options -Indexes
+AddType application/wasm .wasm
+AddType text/javascript .js .mjs
+
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/json application/wasm image/svg+xml
+</IfModule>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Force HTTPS (AutoSSL must be active for this subdomain)
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # Single-page app: real files are served, everything else goes to index.html
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+    RewriteRule ^ index.html [L]
+</IfModule>
+
+<IfModule mod_headers.c>
+    # Security headers (mirror apps/web next.config.js + middleware.ts)
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set X-Frame-Options "DENY"
+    Header always set X-DNS-Prefetch-Control "off"
+    Header always set Permissions-Policy "camera=(self), geolocation=(self), microphone=(), fullscreen=(self), payment=(), usb=()"
+    # Flutter web: scripts only from this site ('wasm-unsafe-eval' = CanvasKit/Skwasm WebAssembly);
+    # Flutter injects inline <style>, hence style-src 'unsafe-inline'. Built with --no-web-resources-cdn
+    # so no Google CDN is needed. API origin is the only external connection.
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: {{API_URL}} https://*.tile.openstreetmap.org; font-src 'self' data:; connect-src 'self' {{API_URL}} https://nominatim.openstreetmap.org; media-src 'self' blob:; worker-src 'self' blob:; frame-src https://maps.google.com https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+
+    # index/bootstrap/service worker must always revalidate so new releases are picked up
+    <FilesMatch "^(index\.html|flutter_service_worker\.js|flutter_bootstrap\.js|version\.json|manifest\.json|precache_manifest\.json)$">
+        Header set Cache-Control "no-cache, no-store, must-revalidate"
+    </FilesMatch>
+    # Unhashed entrypoints, CanvasKit and assets: cache but revalidate (ETag)
+    <FilesMatch "\.(js|mjs|wasm|json|otf|ttf|png|jpg|ico|svg|ttf|symbols)$">
+        Header setifempty Cache-Control "public, max-age=0, must-revalidate"
+    </FilesMatch>
+#HASHED_BEGIN
+    # Content-hashed files (built with --web-content-hash): safe to cache for a year
+    <FilesMatch "\.[0-9a-fA-F]{8,}\.(js|mjs|wasm|json|png|jpg|svg|ttf|otf)$">
+        Header set Cache-Control "public, max-age=31536000, immutable"
+    </FilesMatch>
+#HASHED_END
+</IfModule>
+
+# Never serve dotfiles
+<FilesMatch "^\.(?!well-known)">
+    Require all denied
+</FilesMatch>

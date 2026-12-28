@@ -47,6 +47,8 @@ import {
 } from './payroll-calculator';
 import { isIncentiveEligible, tallyMonthAttendance, type IncentiveRules } from './incentive';
 import {
+  applyOpeningBalance,
+  financialYearOf,
   PriorPayrollLine,
   priorMonthsInEsiPeriod,
   priorMonthsInFy,
@@ -56,6 +58,14 @@ import { StatutoryRulesService } from './statutory/statutory-rules.service';
 import * as M from '../common/money';
 
 type PayItem = { code: string; name: string; amount: number };
+
+/**
+ * Payroll generation / approval process every active employee inside ONE transaction (all lines
+ * or none). Prisma's default interactive-transaction timeout is 5 s, which a load test hit at
+ * ~450 employees (HTTP 500, run rolled back). Allow up to 10 minutes; waiting for a connection
+ * stays bounded.
+ */
+const PAYROLL_TX_OPTIONS = { timeout: 600_000, maxWait: 20_000 } as const;
 
 @Injectable()
 export class PayrollService {
@@ -365,6 +375,14 @@ export class PayrollService {
       dto.month,
     );
     const priorByEmp = await this.priorPayrollByEmployee(user.companyId, dto.year, dto.month);
+    // Salary/TDS paid this FY outside the system (mid-year go-live), entered from source records.
+    const openingByEmp = new Map(
+      (
+        await this.prisma.employeeTaxOpeningBalance.findMany({
+          where: { companyId: user.companyId, financialYear: financialYearOf(dto.year, dto.month) },
+        })
+      ).map((o) => [o.employeeId, o]),
+    );
     const esiPeriodMonths = priorMonthsInEsiPeriod(dto.year, dto.month);
 
     const run = await this.prisma.$transaction(async (tx) => {
@@ -550,7 +568,10 @@ export class PayrollService {
             basic > 0
               ? M.nonNegative(M.sub(basic, lopAmount))
               : M.nonNegative(M.sub(M.round2(payrollCfg.grossMonthly), lopAmount));
-          const prior = summarizePriorPayroll(priorByEmp.get(emp.id) ?? [], esiPeriodMonths);
+          const prior = applyOpeningBalance(
+            summarizePriorPayroll(priorByEmp.get(emp.id) ?? [], esiPeriodMonths),
+            openingByEmp.get(emp.id),
+          );
           statutory = calcPayrollPreview({
             grossMonthly: payrollCfg.grossMonthly,
             config: cfg,
@@ -611,7 +632,7 @@ export class PayrollService {
           generatedAt: new Date(),
         },
       });
-    });
+    }, PAYROLL_TX_OPTIONS);
 
     await this.audit.log({
       companyId: user.companyId,
@@ -634,8 +655,6 @@ export class PayrollService {
 
     const year = run.year;
     const month = run.month;
-    const esdEnabled = await this.setting(user.companyId, 'esd.enabled', false);
-    const esdAmount = await this.setting(user.companyId, 'esd.monthly_amount', 0);
     const interestRate = await this.setting(user.companyId, 'esd.interest_rate_annual', 0);
 
     await this.prisma.$transaction(async (tx) => {
@@ -690,13 +709,19 @@ export class PayrollService {
           }
         }
 
-        // ESD deposit + simple monthly interest on balance
-        if (esdEnabled && esdAmount > 0) {
+        // ESD deposit + monthly interest on balance. The ledger records exactly what THIS payslip
+        // deducted as ESD (company default or the employee's own config). Previously it posted the
+        // company default for every line, crediting deposits that were never deducted.
+        const esdDeducted = M.sumBy(
+          deductions.filter((d) => d.code === 'ESD'),
+          (d) => d.amount,
+        );
+        if (esdDeducted.greaterThan(0)) {
           const last = await tx.esdLedgerEntry.findFirst({
             where: { employeeId: line.employeeId },
             orderBy: { createdAt: 'desc' },
           });
-          const deposit = M.round2(esdAmount);
+          const deposit = M.round2(esdDeducted);
           let bal = M.money(last?.balanceAfter).plus(deposit);
           await tx.esdLedgerEntry.create({
             data: {
@@ -766,7 +791,7 @@ export class PayrollService {
           approvedBy: user.id,
         },
       });
-    });
+    }, PAYROLL_TX_OPTIONS);
 
     await this.audit.log({
       companyId: user.companyId,

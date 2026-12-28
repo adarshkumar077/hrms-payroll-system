@@ -1,0 +1,23 @@
+{
+  "description": "OPT-IN mutating parity checks. Run only with `--write` and PARITY_ALLOW_WRITE=1. Each backend must use its own COPY of the database (Node on copy A, PHP on copy B, both restored from the same snapshot). Never run against the real database: these requests create rows, seed defaults and generate payroll. Validation checks at the end change nothing. Requests run after requests.core.json, so the captures there are available.",
+  "requests": [
+    { "name": "write.leave.types.seed", "tag": "leave", "method": "POST", "path": "/leave/types/seed" },
+    { "name": "write.leave.types.after", "tag": "leave", "path": "/leave/types" },
+    { "name": "write.shifts.seed-defaults", "tag": "shifts", "method": "POST", "path": "/shifts/seed-defaults" },
+    { "name": "write.shifts.after", "tag": "shifts", "path": "/shifts" },
+    { "name": "write.holiday.create", "tag": "holidays", "method": "POST", "path": "/holidays",
+      "body": { "name": "Parity Test Holiday", "date": "2026-12-25", "type": "COMPANY", "scope": "ALL", "isOptional": false, "isPaid": true } },
+    { "name": "write.holiday.after", "tag": "holidays", "path": "/holidays", "query": { "year": 2026, "q": "Parity Test Holiday" } },
+    { "name": "write.holiday.quick", "tag": "holidays", "method": "POST", "path": "/holidays/quick",
+      "body": { "date": "2026-12-26", "status": "WO" } },
+    { "name": "write.payroll.generate.2026-12", "tag": "payroll", "method": "POST", "path": "/payroll/generate",
+      "body": { "year": 2026, "month": 12 } },
+    { "name": "write.payroll.runs.after", "tag": "payroll", "path": "/payroll/runs" },
+    { "name": "write.validation.employees.empty-body", "tag": "employees", "method": "POST", "path": "/employees", "body": {} },
+    { "name": "write.validation.holidays.empty-body", "tag": "holidays", "method": "POST", "path": "/holidays", "body": {} },
+    { "name": "write.validation.holidays.unknown-field", "tag": "holidays", "method": "POST", "path": "/holidays",
+      "body": { "name": "x", "date": "2026-12-27", "parityUnknownField": true } },
+    { "name": "write.validation.login.no-identifier", "tag": "auth", "method": "POST", "path": "/auth/login", "auth": "none",
+      "body": { "password": "parity-validation-only" } }
+  ]
+}
